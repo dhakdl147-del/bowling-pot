@@ -759,6 +759,84 @@
     border-color: var(--accent);
   }
 
+    /* 방 코드별 실시간 공유 */
+  .room-bar { flex-wrap: wrap; }
+
+  .room-btn.share {
+    background: var(--win-soft);
+    color: var(--win);
+    border-color: var(--win);
+    flex: 1 1 100%;
+    text-align: center;
+  }
+
+  .sync-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: var(--win-soft);
+    border: 1px solid var(--win);
+    border-radius: 14px;
+    padding: 9px 11px;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--win);
+  }
+
+  .sync-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--win);
+    box-shadow: 0 0 0 4px var(--win-soft);
+    flex: 0 0 auto;
+  }
+
+  .sync-text { flex: 1 1 auto; min-width: 0; }
+
+  .sync-time {
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sync-copy {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 800;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .sync-bar.connecting {
+    background: var(--gold-soft);
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+  .sync-bar.connecting .sync-dot { background: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); }
+
+  .sync-bar.error {
+    background: var(--lose-soft);
+    border-color: var(--lose);
+    color: var(--lose);
+  }
+  .sync-bar.error .sync-dot { background: var(--lose); box-shadow: 0 0 0 4px var(--lose-soft); }
+
+  .share-note {
+    font-size: 12px;
+    color: var(--ink-muted);
+    line-height: 1.5;
+    margin: 8px 0 12px;
+  }
+
   .scope-toggle {
     display: inline-flex;
     background: var(--surface-2);
@@ -900,12 +978,20 @@
     </div>
   </header>
 
-  <div class="room-bar">
+  <div class="sync-bar hidden" id="syncBar">
+    <span class="sync-dot"></span>
+    <span class="sync-text" id="syncText">실시간 동기화 연결 중…</span>
+    <span class="sync-time" id="syncTime"></span>
+    <button class="sync-copy" id="btnCopySyncLink" type="button">🔗 공유 링크 복사</button>
+  </div>
+
+  <div class="room-bar" id="roomBar">
     <span style="font-size:13px;font-weight:800;white-space:nowrap;">🏠 방</span>
     <select class="room-select" id="roomSelect" aria-label="방 선택"></select>
     <button class="room-btn primary" id="btnNewRoom">+ 새 방</button>
     <button class="room-btn" id="btnRenameRoom">이름</button>
     <button class="room-btn" id="btnDelRoom">삭제</button>
+    <button class="room-btn share" id="btnShareRoom" type="button">🌐 실시간 공유방 만들기</button>
   </div>
 
   <div class="tabs">
@@ -1114,6 +1200,28 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="shareModal">
+  <div class="modal">
+    <h3>🌐 실시간 공유방 만들기</h3>
+    <p class="share-note">
+      같은 링크를 연 사람끼리 <b>멤버·규칙·판 기록이 실시간으로</b> 함께 보입니다.<br>
+      방 코드가 다르면 데이터가 절대 섞이지 않아요. 카톡방에 링크만 붙이면 끝!
+    </p>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-muted);margin-bottom:8px;cursor:pointer;">
+      <input type="checkbox" id="shareCarryMembers" checked style="width:auto;">
+      <span>현재 방의 멤버·상금 규칙 가져가기</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-muted);margin-bottom:14px;cursor:pointer;">
+      <input type="checkbox" id="shareCarryGames" style="width:auto;">
+      <span>지금까지 기록한 판도 가져가기</span>
+    </label>
+    <div class="modal-actions">
+      <button class="btn-secondary" id="shareModalCancel">취소</button>
+      <button class="btn-primary" id="shareModalOk">공유방 만들기</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1125,6 +1233,49 @@
   const K_ROOMS = 'bowling_rooms_v1';
   const K_CUR_ROOM = 'bowling_cur_room_v1';
   const ROOM_SCOPED = [K_MEMBERS, K_DEFAULTS, K_GAMES, K_ACTIVE];
+
+  /* ===== 실시간 공유방 (Firebase Realtime Database) =====
+     ?room=<방코드> 로 열면 rooms/<방코드> 경로를 실시간 구독한다.
+     방 코드가 다르면 데이터가 완전히 분리되고, ?room= 이 없으면 예전처럼
+     이 기기의 localStorage 에만 저장한다. Firebase SDK 는 공유방을 쓸 때만
+     불러오므로 외부 스크립트를 막는 환경에서도 기본 기능은 그대로 동작한다. */
+  const FIREBASE_SDK_VERSION = '10.12.2';
+  const FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyDAPbdYuJBUao91lVSisO1JMGJJ_s6BuK8',
+    authDomain: 'bowling-pot.firebaseapp.com',
+    databaseURL: 'https://bowling-pot-default-rtdb.asia-southeast1.firebasedatabase.app',
+    projectId: 'bowling-pot',
+    storageBucket: 'bowling-pot.firebasestorage.app',
+    messagingSenderId: '242924540171',
+    appId: '1:242924540171:web:9336523a36faebd018120e'
+  };
+  const ROOM_CODE_RE = /^[A-Za-z0-9]{4,32}$/;
+  const sharedRoomCode = (() => {
+    try {
+      const raw = (new URLSearchParams(location.search).get('room') || '').trim();
+      return ROOM_CODE_RE.test(raw) ? raw : '';
+    } catch (e) { return ''; }
+  })();
+
+  const SYNC = {
+    on: !!sharedRoomCode,
+    code: sharedRoomCode,
+    ref: null,
+    ready: false,
+    applying: false,
+    gotInitial: false,
+    cid: 'c' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
+    timers: {},
+    appliedAt: {},   // path -> 마지막으로 적용/전송한 at 값
+    state: 'off'     // 'off' | 'connecting' | 'live' | 'error'
+  };
+  const SYNC_PATHS = ['members', 'rules', 'games', 'activeIds', 'teams'];
+  const SYNC_KEY_TO_PATH = {
+    [K_MEMBERS]: 'members',
+    [K_DEFAULTS]: 'rules',
+    [K_GAMES]: 'games',
+    [K_ACTIVE]: 'activeIds'
+  };
 
   const defaultMembers = [
     { id: 'm1', name: '주혁', handi: 0 },
@@ -1155,6 +1306,7 @@
   })();
 
   let curRoomId = (() => {
+    if (SYNC.on) return 'shared_' + SYNC.code; // 공유방은 이 기기 전용 캐시 키를 따로 쓴다
     try {
       const id = JSON.parse(localStorage.getItem(K_CUR_ROOM));
       return rooms.some(r => r.id === id) ? id : rooms[0].id;
@@ -1183,6 +1335,253 @@
     try {
       localStorage.setItem(scopedKey(key), JSON.stringify(val));
     } catch {}
+    queuePush(SYNC_KEY_TO_PATH[key]);
+  }
+
+  /* ---------- 실시간 동기화 본체 ---------- */
+  function currentValue(path) {
+    if (path === 'members') return members;
+    if (path === 'rules') return rules;
+    if (path === 'games') return games;
+    if (path === 'activeIds') return activeIds;
+    if (path === 'teams') return teams;
+    return null;
+  }
+
+  function setSyncState(state, text) {
+    SYNC.state = state;
+    const bar = $('syncBar');
+    if (!bar) return;
+    bar.classList.remove('connecting', 'error');
+    if (state === 'connecting') bar.classList.add('connecting');
+    if (state === 'error') bar.classList.add('error');
+    const tx = $('syncText');
+    if (tx) {
+      const codeTxt = SYNC.code ? ' · 방 코드: <span class="mono">' + SYNC.code.toUpperCase() + '</span>' : '';
+      tx.innerHTML = (text || '실시간 동기화 중') + codeTxt;
+    }
+  }
+
+  function stampSyncTime() {
+    const el = $('syncTime');
+    if (!el) return;
+    const d = new Date();
+    el.textContent = '마지막 업데이트 ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+  }
+
+  function queuePush(path) {
+    if (!SYNC.on || !path || SYNC.applying) return;
+    clearTimeout(SYNC.timers[path]);
+    SYNC.timers[path] = setTimeout(() => pushKey(path), 200);
+  }
+
+  function pushKey(path) {
+    if (!SYNC.on || !SYNC.ready || !SYNC.ref) return;
+    clearTimeout(SYNC.timers[path]);
+    const at = Date.now();
+    SYNC.appliedAt[path] = at;
+    const updates = {};
+    updates[path] = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
+    updates.updatedAt = at;
+    SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+  }
+
+  function pushAll() {
+    if (!SYNC.on || !SYNC.ready || !SYNC.ref) return;
+    const at = Date.now();
+    const updates = { updatedAt: at };
+    SYNC_PATHS.forEach(p => {
+      updates[p] = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
+      SYNC.appliedAt[p] = at;
+    });
+    SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+  }
+
+  function applyRemote(snapVal) {
+    if (!snapVal || typeof snapVal !== 'object') return;
+    let applied = false;
+    SYNC.applying = true;
+    try {
+      SYNC_PATHS.forEach(path => {
+        const cell = snapVal[path];
+        if (!cell || typeof cell !== 'object' || cell.cid === SYNC.cid) return;
+        const at = Number(cell.at) || 0;
+        if (SYNC.appliedAt[path] === at) return;
+        let val;
+        try { val = JSON.parse(cell.v); } catch (e) { return; }
+        if (path === 'members' && Array.isArray(val) && val.length) {
+          members = val;
+          writeLS(K_MEMBERS, members);
+        } else if (path === 'rules' && val && typeof val === 'object') {
+          rules = { ...defaultRules, ...val };
+          writeLS(K_DEFAULTS, rules);
+        } else if (path === 'games' && Array.isArray(val)) {
+          games = val;
+          writeLS(K_GAMES, games);
+        } else if (path === 'activeIds' && Array.isArray(val)) {
+          activeIds = val.filter(id => members.some(m => m.id === id));
+          writeLS(K_ACTIVE, activeIds);
+        } else if (path === 'teams' && val && typeof val === 'object') {
+          teams = val;
+        } else {
+          return;
+        }
+        SYNC.appliedAt[path] = at;
+        applied = true;
+      });
+    } finally {
+      SYNC.applying = false;
+    }
+    if (applied) {
+      if (editingGameId && !games.some(g => g.id === editingGameId)) {
+        editingGameId = null;
+      }
+      renderAll();
+      stampSyncTime();
+    }
+    if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
+  }
+
+  let firebaseLoadPromise = null;
+  function loadFirebase() {
+    if (window.firebase && window.firebase.database) return Promise.resolve(true);
+    if (firebaseLoadPromise) return firebaseLoadPromise;
+    const base = 'https://www.gstatic.com/firebasejs/' + FIREBASE_SDK_VERSION + '/';
+    const loadScript = src => new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = false;
+      s.onload = () => resolve(true);
+      s.onerror = () => reject(new Error('load failed: ' + src));
+      document.head.appendChild(s);
+    });
+    firebaseLoadPromise = loadScript(base + 'firebase-app-compat.js')
+      .then(() => loadScript(base + 'firebase-database-compat.js'))
+      .then(() => {
+        if (!window.firebase || !window.firebase.database) throw new Error('firebase unavailable');
+        return true;
+      })
+      .catch(err => { firebaseLoadPromise = null; throw err; });
+    return firebaseLoadPromise;
+  }
+
+  function initFirebaseApp() {
+    try {
+      return firebase.app();
+    } catch (e) {
+      return firebase.initializeApp(FIREBASE_CONFIG);
+    }
+  }
+
+  function connectSync() {
+    if (!SYNC.on) return;
+    setSyncState('connecting', '실시간 동기화 연결 중…');
+    loadFirebase()
+      .then(() => {
+        initFirebaseApp();
+        SYNC.ref = firebase.database().ref('rooms/' + SYNC.code);
+        SYNC.ready = true;
+        SYNC.ref.on('value', snap => {
+          const v = snap.val();
+          if (!v) {
+            // 아직 아무도 안 들어간 빈 방 코드 → 이 기기 상태로 방을 열어 준다
+            if (!SYNC.gotInitial) {
+              SYNC.gotInitial = true;
+              pushAll();
+            }
+            if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
+            return;
+          }
+          SYNC.gotInitial = true;
+          applyRemote(v);
+        }, err => {
+          setSyncState('error', '⚠️ 권한/연결 오류 — 이 기기에만 저장 중');
+        });
+      })
+      .catch(() => {
+        setSyncState('error', '⚠️ 실시간 연결 실패 — 이 기기에만 저장 중');
+      });
+  }
+
+  function copyShareLink() {
+    const url = location.origin + location.pathname + '?room=' + encodeURIComponent(SYNC.code);
+    const done = ok => showToast(ok ? '🔗 공유 링크를 복사했어요!' : '링크: ' + url);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => done(true)).catch(() => done(fallbackCopy(url)));
+    } else {
+      done(fallbackCopy(url));
+    }
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function randomRoomCode() {
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = new Uint32Array(8);
+    if (window.crypto && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 4294967296);
+    }
+    let out = '';
+    for (let i = 0; i < 8; i++) out += alphabet[bytes[i] % alphabet.length];
+    return out;
+  }
+
+  function createSharedRoom() {
+    const btn = $('shareModalOk');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '만드는 중…';
+    const carryMembers = $('shareCarryMembers').checked;
+    const carryGames = $('shareCarryGames').checked;
+    loadFirebase()
+      .then(() => {
+        initFirebaseApp();
+        const db = firebase.database();
+        const tryCode = attempt => {
+          const code = randomRoomCode();
+          const ref = db.ref('rooms/' + code);
+          return ref.once('value').then(snap => {
+            if (snap.exists() && attempt < 4) return tryCode(attempt + 1);
+            const at = Date.now();
+            const curName = (rooms.find(r => r.id === curRoomId) || {}).name || '공유방';
+            const payload = {
+              meta: { name: curName, createdAt: at, createdFrom: 'bowling-pot-web' },
+              updatedAt: at,
+              members: { v: JSON.stringify(carryMembers ? members : JSON.parse(JSON.stringify(defaultMembers))), cid: 'init', at },
+              rules: { v: JSON.stringify(carryMembers ? rules : { ...defaultRules }), cid: 'init', at },
+              activeIds: { v: JSON.stringify(carryMembers ? activeIds : defaultMembers.map(m => m.id)), cid: 'init', at },
+              games: { v: JSON.stringify(carryGames ? games : []), cid: 'init', at },
+              teams: { v: JSON.stringify(carryMembers ? teams : {}), cid: 'init', at }
+            };
+            return ref.set(payload).then(() => code);
+          });
+        };
+        return tryCode(0);
+      })
+      .then(code => {
+        location.href = location.pathname + '?room=' + encodeURIComponent(code);
+      })
+      .catch(() => {
+        btn.disabled = false;
+        btn.textContent = '공유방 만들기';
+        $('shareModal').classList.remove('open');
+        showToast('공유방을 만들지 못했어요. 인터넷 연결을 확인해 주세요.');
+      });
   }
 
   let members = [];
@@ -1654,6 +2053,7 @@
       item.querySelectorAll('[data-pick-team]').forEach(tbtn => {
         tbtn.addEventListener('click', () => {
           teams[m.id] = tbtn.dataset.team;
+          queuePush('teams');
           renderRuleControls();
           renderScores();
         });
@@ -2626,8 +3026,38 @@
     if (pendingModalAction) pendingModalAction();
   });
 
+  /* --- 실시간 공유방 관련 버튼 --- */
+  if ($('btnShareRoom')) {
+    $('btnShareRoom').addEventListener('click', () => {
+      $('shareModal').classList.add('open');
+    });
+  }
+  if ($('shareModalCancel')) {
+    $('shareModalCancel').addEventListener('click', () => $('shareModal').classList.remove('open'));
+  }
+  if ($('shareModalOk')) {
+    $('shareModalOk').addEventListener('click', createSharedRoom);
+  }
+  if ($('btnCopySyncLink')) {
+    $('btnCopySyncLink').addEventListener('click', copyShareLink);
+  }
+
   renderRoomBar();
   renderAll();
+
+  if (SYNC.on) {
+    // 공유방 모드: 로컬 방 관리 바는 숨기고 실시간 배지를 보여 준다
+    if ($('roomBar')) $('roomBar').classList.add('hidden');
+    if ($('syncBar')) $('syncBar').classList.remove('hidden');
+    setSyncState('connecting', '실시간 동기화 연결 중…');
+    connectSync();
+    // 탭을 닫기 직전에 밀린 저장을 마저 보낸다
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        Object.keys(SYNC.timers).forEach(p => { if (SYNC.timers[p]) { clearTimeout(SYNC.timers[p]); SYNC.timers[p] = null; pushKey(p); } });
+      }
+    });
+  }
 })();
 </script>
 </body>
