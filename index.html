@@ -313,10 +313,9 @@
   }
 
   .team-pick-row {
-    display: inline-flex;
-    gap: 3px;
-    margin-left: 6px;
-    vertical-align: middle;
+    display: flex;
+    gap: 4px;
+    margin-top: 4px;
   }
   .team-btn {
     border: 1px solid var(--line, #dce3ef);
@@ -479,10 +478,17 @@
   .score-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     background: var(--surface-2);
-    padding: 10px 12px;
+    padding: 10px;
     border-radius: 12px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .score-info {
+    flex: 1;
+    min-width: 0;
   }
 
   .rank-badge {
@@ -545,20 +551,22 @@
   }
 
   .score-input {
-    width: 82px !important;
+    width: 68px !important;
+    flex-shrink: 0;
     text-align: center;
     font-family: "JetBrains Mono", monospace;
-    font-size: 16px !important;
+    font-size: 15px !important;
     font-weight: 700;
-    padding: 7px 6px !important;
+    padding: 7px 4px !important;
     background: var(--surface) !important;
   }
 
   .delta-pill {
-    min-width: 74px;
+    min-width: 60px;
+    flex-shrink: 0;
     text-align: right;
     font-family: "JetBrains Mono", monospace;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
   }
 
@@ -1625,14 +1633,15 @@
       const hasRaw = scores[m.id] !== undefined && scores[m.id] !== '';
       const totalTxt = hasRaw && hVal !== 0 ? `→ 합계 ${Number(scores[m.id]) + hVal}` : '';
       const teamPickHtml = isTeam ? `
-        <span class="team-pick-row">
-          ${['A', 'B', 'C'].map(t => `<button type="button" class="team-btn team-${t} ${tm === t ? 'active' : ''}" data-pick-team="${m.id}" data-team="${t}">${t}</button>`).join('')}
-        </span>` : '';
+        <div class="team-pick-row">
+          ${['A', 'B', 'C'].map(t => `<button type="button" class="team-btn team-${t} ${tm === t ? 'active' : ''}" data-pick-team="${m.id}" data-team="${t}">${t}팀</button>`).join('')}
+        </div>` : '';
 
       item.innerHTML = `
         <div class="rank-badge ${rankClass}">${rankText}</div>
         <div class="score-info">
-          <div class="score-name">${m.name}${teamPickHtml}</div>
+          <div class="score-name">${m.name}</div>
+          ${teamPickHtml}
           <div class="handi-row">
             <span>핸디</span>
             <input type="number" class="handi-input" inputmode="numeric" value="${hVal}" data-handi-id="${m.id}">
