@@ -1383,7 +1383,9 @@
     const updates = {};
     updates[path] = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
     updates.updatedAt = at;
-    SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+    SYNC.ref.update(updates)
+      .then(() => { stampSyncTime(); if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중'); })
+      .catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
   }
 
   function pushAll() {
