@@ -862,7 +862,10 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">1. 이번 판 참여자 (<span id="selectedCount">0</span>명)</h2>
-          <button class="btn-ghost" id="btnToggleMembers">멤버 편집</button>
+          <div style="display:flex;gap:4px;">
+            <button class="btn-ghost" id="btnToggleAllActive" type="button">전체해제</button>
+            <button class="btn-ghost" id="btnToggleMembers">멤버 편집</button>
+          </div>
         </div>
         <div class="chip-row" id="memberChips"></div>
         <div class="add-member-row" id="memberEditor">
@@ -1366,9 +1369,20 @@
     }
   }
 
+  function sortMembersByName() {
+    members.sort((a, b) => String(a.name).localeCompare(String(b.name), 'ko-KR'));
+    const order = new Map(members.map((m, idx) => [m.id, idx]));
+    activeIds.sort((a, b) => (order.get(a) ?? 9999) - (order.get(b) ?? 9999));
+  }
+
   function renderMembers() {
+    sortMembersByName();
     const row = $('memberChips');
     row.innerHTML = '';
+    const allBtn = $('btnToggleAllActive');
+    if (allBtn) {
+      allBtn.textContent = activeIds.length > 0 ? '전체해제' : '전체선택';
+    }
     members.forEach(m => {
       const selected = activeIds.includes(m.id);
       const chip = document.createElement('div');
@@ -2031,6 +2045,17 @@
     });
   });
 
+  $('btnToggleAllActive').addEventListener('click', () => {
+    if (activeIds.length > 0) {
+      activeIds = [];
+    } else {
+      sortMembersByName();
+      activeIds = members.map(m => m.id);
+    }
+    writeLS(K_ACTIVE, activeIds);
+    renderAll();
+  });
+
   $('btnToggleMembers').addEventListener('click', () => {
     editMemberMode = !editMemberMode;
     $('btnToggleMembers').textContent = editMemberMode ? '완료' : '멤버 편집';
@@ -2063,13 +2088,16 @@
     const baseTs = Date.now();
     if (replaceAll) {
       members = names.map((name, i) => ({ id: 'm_' + baseTs + '_' + i, name, handi: 0 }));
-      activeIds = members.map(m => m.id);
+      sortMembersByName();
+      activeIds = members.length <= 6 ? members.map(m => m.id) : [];
       scores = {};
       tieOrder = {};
       writeLS(K_MEMBERS, members);
       writeLS(K_ACTIVE, activeIds);
       renderAll();
-      showToast(`새 명단 ${names.length}명으로 바꿨어요!`);
+      showToast(members.length <= 6
+        ? `새 명단 ${names.length}명으로 바꿨어요!`
+        : `새 명단 ${names.length}명 등록! 오늘 칠 사람만 눌러 주세요.`);
       return;
     }
     let added = 0;
