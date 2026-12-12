@@ -312,6 +312,56 @@
     margin-top: 8px;
   }
 
+  .team-pick-row {
+    display: inline-flex;
+    gap: 3px;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .team-btn {
+    border: 1px solid var(--line, #dce3ef);
+    background: var(--surface, #fff);
+    color: var(--ink-muted, #6b7280);
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 800;
+    padding: 2px 6px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  .team-btn.active.team-A { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .team-btn.active.team-B { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .team-btn.active.team-C { background: #059669; border-color: #059669; color: #fff; }
+
+  .team-scoreboard {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--surface-2, #f4f6fa);
+    border: 1px solid var(--line, #dce3ef);
+    font-size: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .team-score-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-weight: 800;
+    font-size: 12px;
+    background: var(--surface, #fff);
+    border: 1px solid var(--line, #dce3ef);
+  }
+  .team-score-chip.win {
+    border-color: #f59e0b;
+    background: rgba(245, 158, 11, 0.12);
+  }
+
   input[type="text"], input[type="number"] {
     width: 100%;
     background: var(--surface-2);
@@ -885,12 +935,16 @@
 
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">2. 판돈 (<span id="variBadge">오바리</span>) &amp; 등수별 상금</h2>
-          <button class="btn-ghost" id="btnPreset4">4인 기본</button>
+          <h2 class="card-title">2. 판돈 (<span id="variBadge">오바리</span>) &amp; 방식</h2>
+          <div style="display:flex;gap:4px;">
+            <button class="seg-btn active" id="btnModeSolo" type="button">개인전</button>
+            <button class="seg-btn" id="btnModeTeam" type="button">팀바리</button>
+            <button class="btn-ghost" id="btnPreset4">4인 기본</button>
+          </div>
         </div>
         <div class="rule-grid">
           <div class="rule-row">
-            <span class="rule-label">판당 참가비</span>
+            <span class="rule-label" id="betLabel">판당 참가비</span>
             <div class="rule-controls">
               <button class="seg-btn" data-bet-step="-1000">-1천</button>
               <input type="number" class="money-input" id="betInput" step="1000" min="0">
@@ -898,7 +952,7 @@
             </div>
           </div>
 
-          <div class="rule-row">
+          <div class="rule-row solo-only-row">
             <span class="rule-label">🥇 1등</span>
             <div class="rule-controls">
               <input type="number" class="money-input" id="prize1" step="1000" min="0">
@@ -906,7 +960,7 @@
             </div>
           </div>
 
-          <div class="rule-row">
+          <div class="rule-row solo-only-row">
             <span class="rule-label">🥈 2등</span>
             <div class="rule-controls">
               <button class="seg-btn" data-rank="2" data-mode="prize">상금</button>
@@ -916,7 +970,7 @@
             </div>
           </div>
 
-          <div class="rule-row">
+          <div class="rule-row solo-only-row">
             <span class="rule-label">🥉 3등</span>
             <div class="rule-controls">
               <button class="seg-btn" data-rank="3" data-mode="prize">상금</button>
@@ -926,7 +980,7 @@
             </div>
           </div>
 
-          <div class="rule-row">
+          <div class="rule-row solo-only-row">
             <span class="rule-label">4️⃣ 4등</span>
             <div class="rule-controls">
               <button class="seg-btn" data-rank="4" data-mode="prize">상금</button>
@@ -942,13 +996,17 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">3. 점수 입력 · <span id="nextGameLabel">1판</span></h2>
-          <button class="btn-ghost" id="btnAutoPrize">판돈에 맞춰 자동계산</button>
+          <div style="display:flex;gap:4px;">
+            <button class="btn-ghost hidden" id="btnAutoTeams" type="button">A/B 반반</button>
+            <button class="btn-ghost" id="btnAutoPrize">판돈에 맞춰 자동계산</button>
+          </div>
         </div>
         <div class="date-input-row">
           <span style="font-size:13px;font-weight:700;color:var(--ink-muted)">📅 경기 날짜</span>
           <input type="date" id="gameDateInput" aria-label="경기 날짜">
         </div>
         <div class="score-list" id="scoreList"></div>
+        <div id="teamScoreboard" class="team-scoreboard hidden"></div>
         <div id="tieBreakerBox" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--gold-soft);border:1px solid rgba(201,138,18,0.28);"></div>
         <div style="margin-top:12px;display:flex;gap:8px;">
           <button class="btn-secondary hidden" id="btnCancelEdit">수정 취소</button>
@@ -1068,6 +1126,7 @@
   ];
 
   const defaultRules = {
+    playMode: 'solo', // 'solo' | 'team'
     bet: 5000,
     prize1: 10000,
     mode2: 'even',   // 'prize' | 'even' | 'lose'
@@ -1123,6 +1182,7 @@
   let games = [];
   let activeIds = [];
   let scores = {}; // { memberId: '' }
+  let teams = {}; // { memberId: 'A' | 'B' | 'C' }
   let tieOrder = {}; // { memberId: number } lower = higher rank when tied
   let editingGameId = null;
   let editMemberMode = false;
@@ -1135,6 +1195,7 @@
     games = readLS(K_GAMES, []);
     activeIds = readLS(K_ACTIVE, members.map(m => m.id));
     scores = {};
+    teams = {};
     tieOrder = {};
     editingGameId = null;
   }
@@ -1212,8 +1273,93 @@
     t._timer = setTimeout(() => t.classList.remove('show'), 2200);
   }
 
+  function ensureTeams(sel) {
+    sel.forEach((m, idx) => {
+      if (!teams[m.id] || !['A', 'B', 'C'].includes(teams[m.id])) {
+        teams[m.id] = idx < Math.ceil(sel.length / 2) ? 'A' : 'B';
+      }
+    });
+  }
+
+  function computeTeamGameResult(participants, r, teamsMap) {
+    const bet = Number(r.bet) || 0;
+    const byTeam = {};
+    participants.forEach((p, idx) => {
+      const tm = (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B');
+      if (!byTeam[tm]) byTeam[tm] = { team: tm, totalScore: 0, members: [] };
+      byTeam[tm].totalScore += Number(p.score) || 0;
+      byTeam[tm].members.push(p);
+    });
+
+    const teamList = Object.values(byTeam).sort((a, b) => b.totalScore - a.totalScore || a.team.localeCompare(b.team));
+    if (teamList.length <= 1) {
+      return participants.map((p, idx) => ({
+        ...p,
+        team: (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B'),
+        rank: 1,
+        delta: 0
+      }));
+    }
+
+    const teamRanks = [];
+    for (let i = 0; i < teamList.length; i++) {
+      if (i > 0 && teamList[i].totalScore === teamList[i - 1].totalScore) {
+        teamRanks.push(teamRanks[i - 1]);
+      } else {
+        teamRanks.push(i + 1);
+      }
+    }
+
+    const maxScore = teamList[0].totalScore;
+    const minScore = teamList[teamList.length - 1].totalScore;
+    const deltaByPlayer = {};
+
+    if (maxScore === minScore) {
+      participants.forEach(p => { deltaByPlayer[p.id] = 0; });
+    } else {
+      const winTeams = teamList.filter(t => t.totalScore === maxScore);
+      const loseTeams = teamList.filter(t => t.totalScore === minScore);
+      const winners = winTeams.flatMap(t => t.members);
+      const losers = loseTeams.flatMap(t => t.members);
+
+      let pool = 0;
+      losers.forEach(p => {
+        deltaByPlayer[p.id] = -bet;
+        pool += bet;
+      });
+      participants.forEach(p => {
+        if (deltaByPlayer[p.id] === undefined) deltaByPlayer[p.id] = 0;
+      });
+      if (winners.length > 0 && pool > 0) {
+        const eachWin = Math.round(pool / winners.length);
+        let given = 0;
+        winners.forEach((p, idx) => {
+          const share = idx === winners.length - 1 ? (pool - given) : eachWin;
+          deltaByPlayer[p.id] = share;
+          given += share;
+        });
+      }
+    }
+
+    const rankByTeam = {};
+    teamList.forEach((t, i) => { rankByTeam[t.team] = teamRanks[i]; });
+
+    return participants.map((p, idx) => {
+      const tm = (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B');
+      return {
+        ...p,
+        team: tm,
+        rank: rankByTeam[tm] || 1,
+        delta: deltaByPlayer[p.id] || 0
+      };
+    });
+  }
+
   // Compute payouts for given ordered participants & rules
   function computeGameResult(participants, r, tiePrefs = {}) {
+    if (r && r.playMode === 'team') {
+      return computeTeamGameResult(participants, r, teams);
+    }
     const n = participants.length;
     if (n === 0) return [];
 
@@ -1310,10 +1456,21 @@
   }
 
   function renderRuleControls() {
+    const isTeam = rules.playMode === 'team';
     const vName = variName(rules.bet);
     if ($('heroTitle')) $('heroTitle').textContent = `볼링 ${vName} 정산기`;
-    if ($('variBadge')) $('variBadge').textContent = vName;
-    if ($('heroVariSub')) $('heroVariSub').textContent = `${vName} (${fmtWon(rules.bet)}) · 판마다 인원 · 1·2·3등 상금 커스텀`;
+    if ($('variBadge')) $('variBadge').textContent = isTeam ? `${vName} · 팀바리` : vName;
+    if ($('heroVariSub')) $('heroVariSub').textContent = isTeam
+      ? `${vName} (${fmtWon(rules.bet)}) · 팀바리 합산 승패 정산`
+      : `${vName} (${fmtWon(rules.bet)}) · 판마다 인원 · 1·2·3등 상금 커스텀`;
+    if ($('btnModeSolo')) $('btnModeSolo').classList.toggle('active', !isTeam);
+    if ($('btnModeTeam')) $('btnModeTeam').classList.toggle('active', isTeam);
+    if ($('btnPreset4')) $('btnPreset4').classList.toggle('hidden', isTeam);
+    if ($('btnAutoPrize')) $('btnAutoPrize').classList.toggle('hidden', isTeam);
+    if ($('btnAutoTeams')) $('btnAutoTeams').classList.toggle('hidden', !isTeam);
+    if ($('betLabel')) $('betLabel').textContent = isTeam ? '인당 판돈' : '판당 참가비';
+    document.querySelectorAll('.solo-only-row').forEach(el => el.classList.toggle('hidden', isTeam));
+
     $('betInput').value = rules.bet;
     $('prize1').value = rules.prize1;
     $('prize2').value = rules.prize2;
@@ -1334,6 +1491,16 @@
     const n = getSelectedMembers().length;
     if (n < 2) {
       $('rulePreview').textContent = '최소 2명 이상 선택해 주세요.';
+      return;
+    }
+
+    if (isTeam) {
+      const sel = getSelectedMembers();
+      ensureTeams(sel);
+      const cnt = { A: 0, B: 0, C: 0 };
+      sel.forEach(m => { cnt[teams[m.id]] = (cnt[teams[m.id]] || 0) + 1; });
+      const activeTeams = ['A', 'B', 'C'].filter(t => cnt[t] > 0).map(t => `${t}팀 ${cnt[t]}명`);
+      $('rulePreview').innerHTML = `<strong>팀바리 (${activeTeams.join(' vs ')}):</strong> 팀원 합산 점수(핸디 포함)가 가장 낮은 팀이 각자 <strong>${fmtWon(rules.bet)}</strong>씩 내서 1등 팀이 나눠 가져요!`;
       return;
     }
 
@@ -1417,6 +1584,8 @@
 
   function renderScores() {
     const sel = getSelectedMembers();
+    const isTeam = rules.playMode === 'team';
+    if (isTeam) ensureTeams(sel);
     const list = $('scoreList');
     list.innerHTML = '';
     if (editingGameId) {
@@ -1448,17 +1617,22 @@
       item.className = 'score-item';
       const p = previewMap[m.id];
       const rankClass = p ? (p.rank <= 3 ? `rank-${p.rank}` : '') : '';
-      const rankText = p ? `${p.rank}위` : '-';
+      const tm = teams[m.id] || 'A';
+      const rankText = isTeam ? `${tm}팀` : (p ? `${p.rank}위` : '-');
       const deltaText = p ? fmtDelta(p.delta) : '-';
       const deltaCls = p ? (p.delta > 0 ? 'pos' : p.delta < 0 ? 'neg' : 'zero') : 'zero';
       const hVal = Number(m.handi) || 0;
       const hasRaw = scores[m.id] !== undefined && scores[m.id] !== '';
       const totalTxt = hasRaw && hVal !== 0 ? `→ 합계 ${Number(scores[m.id]) + hVal}` : '';
+      const teamPickHtml = isTeam ? `
+        <span class="team-pick-row">
+          ${['A', 'B', 'C'].map(t => `<button type="button" class="team-btn team-${t} ${tm === t ? 'active' : ''}" data-pick-team="${m.id}" data-team="${t}">${t}</button>`).join('')}
+        </span>` : '';
 
       item.innerHTML = `
         <div class="rank-badge ${rankClass}">${rankText}</div>
         <div class="score-info">
-          <div class="score-name">${m.name}</div>
+          <div class="score-name">${m.name}${teamPickHtml}</div>
           <div class="handi-row">
             <span>핸디</span>
             <input type="number" class="handi-input" inputmode="numeric" value="${hVal}" data-handi-id="${m.id}">
@@ -1468,6 +1642,13 @@
         <input type="number" class="score-input" inputmode="numeric" min="0" max="300" placeholder="점수" value="${scores[m.id] ?? ''}" data-score-id="${m.id}">
         <div class="delta-pill ${deltaCls}">${deltaText}</div>
       `;
+      item.querySelectorAll('[data-pick-team]').forEach(tbtn => {
+        tbtn.addEventListener('click', () => {
+          teams[m.id] = tbtn.dataset.team;
+          renderRuleControls();
+          renderScores();
+        });
+      });
       const handiInp = item.querySelector(`[data-handi-id="${m.id}"]`);
       handiInp.addEventListener('input', (e) => {
         m.handi = Number(e.target.value) || 0;
@@ -1483,12 +1664,55 @@
       });
       list.appendChild(item);
     });
+    renderTeamScoreboard(sel);
     renderTieBreakerBox(sel);
+  }
+
+  function renderTeamScoreboard(sel) {
+    const sb = $('teamScoreboard');
+    if (!sb) return;
+    if (rules.playMode !== 'team' || sel.length < 2) {
+      sb.classList.add('hidden');
+      sb.innerHTML = '';
+      return;
+    }
+    ensureTeams(sel);
+    const sums = {};
+    let enteredCount = 0;
+    sel.forEach(m => {
+      const tm = teams[m.id] || 'A';
+      if (!sums[tm]) sums[tm] = { team: tm, score: 0, count: 0 };
+      sums[tm].count++;
+      if (scores[m.id] !== undefined && scores[m.id] !== '') {
+        sums[tm].score += Number(scores[m.id]) + (Number(m.handi) || 0);
+        enteredCount++;
+      }
+    });
+    const tArr = Object.values(sums).sort((a, b) => b.score - a.score || a.team.localeCompare(b.team));
+    const maxS = tArr.length ? tArr[0].score : 0;
+    const minS = tArr.length ? tArr[tArr.length - 1].score : 0;
+    const allEntered = enteredCount === sel.length;
+    const statusTxt = !allEntered
+      ? '점수 입력 중'
+      : (tArr.length <= 1 ? '2팀 이상 나눠주세요' : (maxS === minS ? '무승부 (0원)' : `${tArr.filter(t => t.score === maxS).map(t => t.team + '팀').join('·')} 승!`));
+
+    sb.classList.remove('hidden');
+    sb.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        ${tArr.map(t => `<span class="team-score-chip ${allEntered && maxS !== minS && t.score === maxS ? 'win' : ''}">${t.team}팀(${t.count}명) <span class="mono">${t.score}점</span></span>`).join('')}
+      </div>
+      <span style="font-size:12px;font-weight:800;color:var(--ink-muted)">${statusTxt}</span>
+    `;
   }
 
   function renderTieBreakerBox(sel) {
     const box = $('tieBreakerBox');
     if (!box) return;
+    if (rules.playMode === 'team') {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
     const allEntered = sel.length >= 2 && sel.every(m => scores[m.id] !== undefined && scores[m.id] !== '');
     if (!allEntered) {
       box.classList.add('hidden');
@@ -1558,6 +1782,7 @@
 
   function updateLiveScoreBadges() {
     const sel = getSelectedMembers();
+    const isTeam = rules.playMode === 'team';
     const allEntered = sel.length >= 2 && sel.every(m => scores[m.id] !== undefined && scores[m.id] !== '');
     let previewMap = {};
     if (allEntered) {
@@ -1580,10 +1805,11 @@
       const hasRaw = scores[m.id] !== undefined && scores[m.id] !== '';
       if (totalTag) totalTag.textContent = hasRaw && hVal !== 0 ? `→ 합계 ${Number(scores[m.id]) + hVal}` : '';
       badge.className = 'rank-badge ' + (p && p.rank <= 3 ? `rank-${p.rank}` : '');
-      badge.textContent = p ? `${p.rank}위` : '-';
+      badge.textContent = isTeam ? `${teams[m.id] || 'A'}팀` : (p ? `${p.rank}위` : '-');
       pill.className = 'delta-pill ' + (p ? (p.delta > 0 ? 'pos' : p.delta < 0 ? 'neg' : 'zero') : 'zero');
       pill.textContent = p ? fmtDelta(p.delta) : '-';
     });
+    renderTeamScoreboard(sel);
     renderTieBreakerBox(sel);
   }
 
@@ -1691,9 +1917,10 @@
             <div class="game-rows">
               ${g.results.map(r => {
                 const hNote = r.handi ? ` (${r.rawScore}${r.handi > 0 ? '+' : ''}${r.handi})` : '';
+                const label = g.playMode === 'team' ? `[${r.team || 'A'}팀] ${r.name}` : `${r.rank}위 ${r.name}`;
                 return `
                 <div class="game-row">
-                  <span>${r.rank}위 ${r.name} <span class="mono" style="color:var(--ink-muted)">(${r.score}점${hNote ? ' · ' + hNote.trim() : ''})</span></span>
+                  <span>${label} <span class="mono" style="color:var(--ink-muted)">(${r.score}점${hNote ? ' · ' + hNote.trim() : ''})</span></span>
                   <span class="mono ${r.delta > 0 ? 'pos' : r.delta < 0 ? 'neg' : 'zero'}" style="font-weight:700">${fmtDelta(r.delta)}</span>
                 </div>`;
               }).join('')}
@@ -1719,9 +1946,11 @@
               members.push({ id: r.id, name: r.name, handi: r.handi ?? 0 });
             }
             scores[r.id] = String(r.rawScore ?? r.score);
+            if (r.team) teams[r.id] = r.team;
           });
           tieOrder = g.tieOrder ? { ...g.tieOrder } : {};
           if (g.rules) rules = { ...rules, ...g.rules };
+          if (g.playMode) rules.playMode = g.playMode;
           writeLS(K_ACTIVE, activeIds);
           renderAll();
           // Switch to play tab on mobile
@@ -1759,6 +1988,15 @@
       return;
     }
 
+    if (rules.playMode === 'team') {
+      ensureTeams(sel);
+      const distinctTeams = new Set(sel.map(m => teams[m.id]));
+      if (distinctTeams.size < 2) {
+        showToast('팀바리는 최소 2팀(A팀·B팀)으로 나누어 주세요.');
+        return;
+      }
+    }
+
     const results = computeGameResult(
       sel.map(m => {
         const raw = Number(scores[m.id]);
@@ -1777,6 +2015,7 @@
         games[idx] = {
           ...games[idx],
           date: chosenDate,
+          playMode: rules.playMode || 'solo',
           bet: rules.bet,
           rules: { ...rules },
           tieOrder: { ...tieOrder },
@@ -1793,6 +2032,7 @@
       games.push({
         id: 'g_' + Date.now(),
         date: chosenDate,
+        playMode: rules.playMode || 'solo',
         bet: rules.bet,
         rules: { ...rules },
         tieOrder: { ...tieOrder },
@@ -1825,8 +2065,21 @@
     }
     lines.push('', '📌 판별 기록');
     games.forEach((g, idx) => {
-      const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score})`).join(' / ');
-      lines.push(`${idx + 1}판: ${top}`);
+      if (g.playMode === 'team') {
+        const tmMap = {};
+        g.results.forEach(r => {
+          const t = r.team || 'A';
+          if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
+          tmMap[t].score += r.score;
+          tmMap[t].names.push(r.name);
+        });
+        const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
+          .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
+        lines.push(`${idx + 1}판 [팀바리]: ${tSummary}`);
+      } else {
+        const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score})`).join(' / ');
+        lines.push(`${idx + 1}판: ${top}`);
+      }
     });
     return lines.join('\n');
   }
@@ -2166,6 +2419,28 @@
       $('bulkMemberInput').value = '';
       $('bulkMemberBox').classList.add('hidden');
     }
+  });
+
+  $('btnModeSolo').addEventListener('click', () => {
+    rules.playMode = 'solo';
+    writeLS(K_DEFAULTS, rules);
+    renderAll();
+  });
+
+  $('btnModeTeam').addEventListener('click', () => {
+    rules.playMode = 'team';
+    writeLS(K_DEFAULTS, rules);
+    renderAll();
+  });
+
+  $('btnAutoTeams').addEventListener('click', () => {
+    const sel = getSelectedMembers();
+    sel.forEach((m, idx) => {
+      teams[m.id] = idx % 2 === 0 ? 'A' : 'B';
+    });
+    renderRuleControls();
+    renderScores();
+    showToast('A/B팀을 반반으로 나눴어요!');
   });
 
   document.querySelectorAll('[data-bet-step]').forEach(btn => {
