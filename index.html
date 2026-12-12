@@ -284,6 +284,34 @@
     margin-top: 10px;
   }
 
+  .bulk-box {
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: 12px;
+    background: var(--surface-2, #f4f6fa);
+    border: 1px dashed var(--line, #dce3ef);
+  }
+  .bulk-box textarea {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--line, #dce3ef);
+    background: var(--surface, #fff);
+    color: var(--ink, #141923);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    box-sizing: border-box;
+  }
+  .bulk-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+
   input[type="text"], input[type="number"] {
     width: 100%;
     background: var(--surface-2);
@@ -838,8 +866,17 @@
         </div>
         <div class="chip-row" id="memberChips"></div>
         <div class="add-member-row" id="memberEditor">
-          <input type="text" id="newMemberName" placeholder="이름 추가 (예: 민수)" maxlength="12">
+          <input type="text" id="newMemberName" placeholder="이름 입력 (예: 민수 또는 민수 철수 영희)">
           <button class="btn-secondary" id="btnAddMember">추가</button>
+          <button class="btn-ghost" id="btnToggleBulk" type="button">여러 명</button>
+        </div>
+        <div class="bulk-box hidden" id="bulkMemberBox">
+          <textarea id="bulkMemberInput" placeholder="카톡 명단을 붙여넣거나 공백·쉼표·줄바꿈으로 여러 명을 입력하세요&#10;예)&#10;1. 민수&#10;2. 철수&#10;영희 지수"></textarea>
+          <div class="bulk-actions">
+            <button class="btn-ghost" id="btnBulkClose" type="button">닫기</button>
+            <button class="btn-secondary" id="btnBulkAdd" type="button">기존에 추가</button>
+            <button class="btn-primary" id="btnBulkReplace" type="button">새 명단으로 교체</button>
+          </div>
         </div>
       </section>
 
@@ -2000,24 +2037,107 @@
     renderMembers();
   });
 
-  $('btnAddMember').addEventListener('click', () => {
-    const name = $('newMemberName').value.trim();
-    if (!name) return;
-    if (members.some(m => m.name === name)) {
-      showToast('이미 있는 이름이에요.');
+  function parseBulkNames(raw) {
+    const lines = String(raw || '').split(/[\n,，/]+/);
+    const out = [];
+    const seen = new Set();
+    lines.forEach(line => {
+      const cleaned = line.replace(/^\s*(?:\d+[.)\]]|[-•*·])\s*/g, '').trim();
+      if (!cleaned) return;
+      cleaned.split(/\s+/).forEach(tok => {
+        const name = tok.replace(/^\d+[.)\]]$/, '').trim().slice(0, 12);
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          out.push(name);
+        }
+      });
+    });
+    return out;
+  }
+
+  function applyBulkNames(names, replaceAll) {
+    if (!names.length) {
+      showToast('추가할 이름을 입력해 주세요.');
       return;
     }
-    const id = 'm_' + Date.now();
-    members.push({ id, name, handi: 0 });
-    activeIds.push(id);
-    $('newMemberName').value = '';
+    const baseTs = Date.now();
+    if (replaceAll) {
+      members = names.map((name, i) => ({ id: 'm_' + baseTs + '_' + i, name, handi: 0 }));
+      activeIds = members.map(m => m.id);
+      scores = {};
+      tieOrder = {};
+      writeLS(K_MEMBERS, members);
+      writeLS(K_ACTIVE, activeIds);
+      renderAll();
+      showToast(`새 명단 ${names.length}명으로 바꿨어요!`);
+      return;
+    }
+    let added = 0;
+    let activated = 0;
+    names.forEach((name, i) => {
+      const existing = members.find(m => m.name === name);
+      if (existing) {
+        if (!activeIds.includes(existing.id)) {
+          activeIds.push(existing.id);
+          activated++;
+        }
+      } else {
+        const id = 'm_' + baseTs + '_' + i;
+        members.push({ id, name, handi: 0 });
+        activeIds.push(id);
+        added++;
+      }
+    });
     writeLS(K_MEMBERS, members);
     writeLS(K_ACTIVE, activeIds);
     renderAll();
+    if (added > 0) {
+      showToast(`${added}명 추가했어요!`);
+    } else if (activated > 0) {
+      showToast(`기존 멤버 ${activated}명을 참여자로 켰어요!`);
+    } else {
+      showToast('모두 이미 참여 중인 이름이에요.');
+    }
+  }
+
+  $('btnAddMember').addEventListener('click', () => {
+    const names = parseBulkNames($('newMemberName').value);
+    if (!names.length) return;
+    $('newMemberName').value = '';
+    applyBulkNames(names, false);
   });
 
   $('newMemberName').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') $('btnAddMember').click();
+  });
+
+  $('btnToggleBulk').addEventListener('click', () => {
+    $('bulkMemberBox').classList.toggle('hidden');
+    if (!$('bulkMemberBox').classList.contains('hidden')) {
+      $('bulkMemberInput').focus();
+    }
+  });
+
+  $('btnBulkClose').addEventListener('click', () => {
+    $('bulkMemberBox').classList.add('hidden');
+  });
+
+  $('btnBulkAdd').addEventListener('click', () => {
+    const names = parseBulkNames($('bulkMemberInput').value);
+    applyBulkNames(names, false);
+    if (names.length) {
+      $('bulkMemberInput').value = '';
+      $('bulkMemberBox').classList.add('hidden');
+    }
+  });
+
+  $('btnBulkReplace').addEventListener('click', () => {
+    const names = parseBulkNames($('bulkMemberInput').value);
+    applyBulkNames(names, true);
+    if (names.length) {
+      $('bulkMemberInput').value = '';
+      $('bulkMemberBox').classList.add('hidden');
+    }
   });
 
   document.querySelectorAll('[data-bet-step]').forEach(btn => {
