@@ -1160,8 +1160,8 @@
           <button class="btn-ghost" id="btnCopyKakao">카톡용 문구</button>
         </div>
         <div class="scope-toggle" role="group" aria-label="정산 범위" id="settleScopeToggle" style="margin-bottom:8px;">
-          <button class="scope-btn active" type="button" data-settle-scope="room">이 모임만</button>
-          <button class="scope-btn" type="button" data-settle-scope="today">전체 모임(오늘)</button>
+          <button class="scope-btn" type="button" data-settle-scope="room">이 모임만</button>
+          <button class="scope-btn active" type="button" data-settle-scope="today">전체 모임(오늘)</button>
         </div>
         <div id="settleScopeNote" style="font-size:12px;color:var(--ink-muted);margin:0 0 10px;line-height:1.5;"></div>
         <div id="cumulativeList"></div>
@@ -1193,8 +1193,8 @@
         <div class="card-head">
           <h2 class="card-title">👤 이름별 누적 손익</h2>
           <div class="scope-toggle" role="group" aria-label="집계 범위">
-            <button class="scope-btn active" data-scope="room">이 방만</button>
-            <button class="scope-btn" data-scope="all">전체 방</button>
+            <button class="scope-btn" data-scope="room">이 방만</button>
+            <button class="scope-btn active" data-scope="all">전체 방</button>
           </div>
         </div>
         <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;" id="playerPnlHint">이름을 누르면 아래 날짜별 기록에서 그 사람 내역만 모아 볼 수 있어요.</div>
@@ -3618,8 +3618,9 @@
     showToast('정산 문구를 띄웠어요! 길게 눌러 복사하세요.');
   }
 
-  let historyScope = 'room'; // 'room' | 'all'
-  let settleScope = 'room'; // 'room'(이 모임만) | 'today'(오늘 전체 모임 통합)
+  // 기본은 둘 다 '전체' — 페이지를 열자마자 전체 기간·전체 방/모임이 보이게 한다
+  let historyScope = 'all'; // 'room' | 'all'
+  let settleScope = 'today'; // 'room'(이 모임만) | 'today'(오늘 전체 모임 통합)
   let selectedDateFilter = 'all';
   let selectedPlayerFilter = 'all';
 
