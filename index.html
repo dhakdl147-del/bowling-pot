@@ -1141,6 +1141,7 @@
           <span style="font-size:13px;font-weight:700;color:var(--ink-muted)">📅 경기 날짜</span>
           <input type="date" id="gameDateInput" aria-label="경기 날짜">
         </div>
+        <div id="incomingBox" class="hidden" style="margin:0 0 10px;padding:9px 12px;border-radius:12px;background:var(--win-soft);border:1px solid var(--win);"></div>
         <div class="score-list" id="scoreList"></div>
         <div id="teamScoreboard" class="team-scoreboard hidden"></div>
         <div id="tieBreakerBox" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--gold-soft);border:1px solid rgba(201,138,18,0.28);"></div>
@@ -1279,6 +1280,7 @@
   const K_ACTIVE = 'bowling_active_ids';
   const K_ROOMS = 'bowling_rooms_v1';
   const K_CUR_ROOM = 'bowling_cur_room_v1';
+  const K_PENDING = 'bowling_pending_v1';   // 방별 '다른 방에서 온 점수' 초안·대기열
   const ROOM_SCOPED = [K_MEMBERS, K_DEFAULTS, K_GAMES, K_ACTIVE];
 
   /* ===== 실시간 공유방 (Firebase Realtime Database) =====
@@ -1313,6 +1315,7 @@
     gotInitial: false,
     cid: 'c' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
     timers: {},      // '방ID:path' -> setTimeout id
+    pendingTimers: {}, // 'pending:방ID' -> setTimeout id (초안·대기열 저장)
     appliedAt: {},   // '방ID:path' -> 마지막으로 적용/전송한 at 값
     lastSnap: null,  // 마지막으로 받은 rooms/<코드> 전체 스냅샷 (모임 전환 시 즉시 채우기용)
     subRoomsAt: 0,   // 마지막으로 적용/전송한 subRooms at 값
@@ -1476,6 +1479,14 @@
       const path = key.slice(i + 1);
       if (roomId === curRoomId) pushKey(path, roomId);
     });
+    // 초안·대기열도 밀린 저장을 마저 보낸다 (모임을 바꾸기 전 남은 도착 점수 유실 방지)
+    Object.keys(SYNC.pendingTimers).forEach(key => {
+      const t = SYNC.pendingTimers[key];
+      if (!t) return;
+      clearTimeout(t);
+      SYNC.pendingTimers[key] = null;
+      pushPendingCell(key.slice('pending:'.length));
+    });
   }
 
   // 사라진 모임으로 밀린 저장이 되살아나지 않게 버린다
@@ -1485,6 +1496,11 @@
       clearTimeout(SYNC.timers[key]);
       SYNC.timers[key] = null;
     });
+    const pKey = 'pending:' + roomId;
+    if (SYNC.pendingTimers[pKey]) {
+      clearTimeout(SYNC.pendingTimers[pKey]);
+      SYNC.pendingTimers[pKey] = null;
+    }
   }
 
   function pushKey(path, roomIdArg) {
@@ -1638,6 +1654,10 @@
         SYNC.appliedAt[key] = at;
         applied = true;
       });
+      // 다른 방에서 전달된 점수(초안·대기열)도 함께 적용한다
+      if (dataObj.pending !== undefined) {
+        if (applyRemotePending(roomId, dataObj.pending, opts)) applied = true;
+      }
     } finally {
       SYNC.applying = false;
     }
@@ -1662,6 +1682,12 @@
     const first = !SYNC.firstSnapDone;
     SYNC.firstSnapDone = true;
     const applied = applyRoomData(curRoomId, dataObj, { force: first });
+    // 다른 모임에 도착한 점수(초안·대기열)도 이 기기에 받아 둔다 → 나중에 그 모임으로 가면 바로 떠 있다
+    rooms.forEach(rm => {
+      if (rm.id === curRoomId) return;
+      const ro = rm.id === 'default' ? snapVal : (snapVal.subData && snapVal.subData[rm.id]);
+      if (ro && ro.pending) applyRemotePending(rm.id, ro.pending);
+    });
     // 지금 보는 모임은 그대로여도, 다른 모임 기록이 바뀌면 '전체 모임' 집계는 다시 그려야 한다
     const sig = allRoomsGamesSig(snapVal);
     const otherRoomsChanged = sig !== SYNC.allRoomsSig;
@@ -1834,16 +1860,370 @@
   let scores = {}; // { memberId: '' }
   let teams = {}; // { memberId: 'A' | 'B' | 'C' }
   let tieOrder = {}; // { memberId: number } lower = higher rank when tied
+  let pending = emptyPending(); // 현재 방의 '다른 방에서 온 점수' 초안·대기열
   let editingGameId = null;
   let editMemberMode = false;
   let pendingModalAction = null;
   let roomModalMode = 'create'; // 'create' | 'rename'
+
+  /* ===== 방 간 같은 이름 점수 자동 전달 =====
+     한 방에서 판을 기록하면, 이름이 같은 멤버가 있는 다른 방의 점수 입력칸에 그 점수를 채워 준다.
+     이미 채워진 칸이 있으면 판 단위(대기열)로 쌓아 두고, 그 방에서 판을 기록할 때마다 다음 판 점수가 자동으로 올라온다. */
+  function emptyPending() {
+    return { draft: {}, queue: [], sources: [], draftDate: '', savedAt: 0 };
+  }
+
+  function pendingKeyFor(roomId) {
+    if (SYNC.on) return `${K_PENDING}__shared_${SYNC.code}__${roomId}`;
+    if (roomId !== 'default') return `${K_PENDING}__${roomId}`;
+    return K_PENDING;
+  }
+
+  function normalizePending(raw) {
+    const out = emptyPending();
+    if (!raw || typeof raw !== 'object') return out;
+    const draft = (raw.draft && typeof raw.draft === 'object') ? raw.draft : {};
+    Object.keys(draft).forEach(id => {
+      const v = draft[id];
+      if (v === undefined || v === null || String(v) === '') return;
+      out.draft[id] = String(v);
+    });
+    if (Array.isArray(raw.queue)) {
+      raw.queue.forEach(q => {
+        if (!q || typeof q !== 'object' || !q.scores || typeof q.scores !== 'object') return;
+        const s = {};
+        Object.keys(q.scores).forEach(id => {
+          const v = q.scores[id];
+          if (v === undefined || v === null || String(v) === '') return;
+          s[id] = String(v);
+        });
+        if (!Object.keys(s).length) return;
+        out.queue.push({ scores: s, from: String(q.from || ''), at: Number(q.at) || 0, date: typeof q.date === 'string' ? q.date : '' });
+      });
+    }
+    if (Array.isArray(raw.sources)) {
+      raw.sources.forEach(src => {
+        if (!src || typeof src !== 'object' || !src.from) return;
+        out.sources.push({ from: String(src.from), at: Number(src.at) || 0, ids: Array.isArray(src.ids) ? src.ids.map(String) : [] });
+      });
+    }
+    out.draftDate = typeof raw.draftDate === 'string' ? raw.draftDate : '';
+    out.savedAt = Number(raw.savedAt) || 0;
+    return out;
+  }
+
+  function readPendingRaw(roomId) {
+    try {
+      const raw = localStorage.getItem(pendingKeyFor(roomId));
+      return normalizePending(raw ? JSON.parse(raw) : null);
+    } catch { return emptyPending(); }
+  }
+
+  function writePendingCache(roomId, val) {
+    try { localStorage.setItem(pendingKeyFor(roomId), JSON.stringify(val)); } catch {}
+  }
+
+  function savePendingForRoom(roomId, val) {
+    writePendingCache(roomId, val);
+    if (SYNC.on && SYNC.ready && SYNC.ref) queuePendingPush(roomId);
+  }
+
+  function queuePendingPush(roomId) {
+    if (!SYNC.on) return;
+    const key = 'pending:' + roomId;
+    clearTimeout(SYNC.pendingTimers[key]);
+    SYNC.pendingTimers[key] = setTimeout(() => pushPendingCell(roomId), 250);
+  }
+
+  // 이 기기가 고친 초안·대기열을 그 방의 Firebase 칸에도 올린다 (다른 사람 폰의 그 방 화면에도 바로 들어간다)
+  function pushPendingCell(roomId) {
+    if (!SYNC.on || !SYNC.ready || !SYNC.ref) return;
+    const tKey = 'pending:' + roomId;
+    clearTimeout(SYNC.pendingTimers[tKey]);
+    SYNC.pendingTimers[tKey] = null;
+    const at = Date.now();
+    SYNC.appliedAt[appliedKey(roomId, 'pending')] = at;
+    const updates = { updatedAt: at };
+    updates[roomDataPath(roomId, 'pending')] = { v: JSON.stringify(readPendingRaw(roomId)), cid: SYNC.cid, at };
+    SYNC.ref.update(updates)
+      .then(() => stampSyncTime())
+      .catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+  }
+
+  function roomNameOf(roomId) {
+    const r = rooms.find(x => x.id === roomId);
+    return r ? String(r.name == null ? '' : r.name).trim() : '';
+  }
+
+  // 다른 방의 멤버 명단 (이름 맞추기용). 공유방은 실시간 스냅샷을 먼저 본다.
+  function membersOfRoom(roomId) {
+    if (roomId === curRoomId) return members;
+    if (SYNC.on && SYNC.lastSnap) {
+      const snap = SYNC.lastSnap;
+      const dataObj = roomId === 'default' ? snap : (snap.subData && snap.subData[roomId]);
+      const cell = dataObj && dataObj.members;
+      if (cell && typeof cell.v === 'string') {
+        try {
+          const arr = JSON.parse(cell.v);
+          if (Array.isArray(arr)) return arr;
+        } catch {}
+      }
+    }
+    try {
+      const raw = localStorage.getItem(scopedKeyFor(K_MEMBERS, roomId));
+      const arr = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(arr)) return arr;
+    } catch {}
+    return [];
+  }
+
+  function draftAutoIds() {
+    const set = new Set();
+    (pending.sources || []).forEach(s => (s.ids || []).forEach(id => set.add(String(id))));
+    return set;
+  }
+
+  function setDraftScore(memberId, value) {
+    const v = value === undefined || value === null ? '' : String(value);
+    if (v === '') delete pending.draft[memberId];
+    else pending.draft[memberId] = v;
+    savePendingForRoom(curRoomId, pending);
+  }
+
+  function joinFromNames(a, b) {
+    const parts = String(a || '').split('·').map(x => x.trim()).filter(Boolean);
+    const name = String(b || '').trim();
+    if (name && !parts.includes(name) && parts.length < 3) parts.push(name);
+    return parts.join('·') || name;
+  }
+
+  function addPendingSources(pd, from, ids) {
+    if (!from || !ids.length) return;
+    const at = Date.now();
+    const same = pd.sources.find(s => s.from === from);
+    if (same) {
+      ids.forEach(id => { if (!same.ids.includes(id)) same.ids.push(id); });
+      same.at = at;
+    } else {
+      pd.sources.push({ from, at, ids: ids.slice() });
+    }
+  }
+
+  // 대기열의 다음 판 점수를 이 방 입력칸으로 올린다
+  function promoteNextQueued(roomId) {
+    if (roomId !== curRoomId) return null;
+    while (pending.queue.length) {
+      const item = pending.queue.shift();
+      const ids = Object.keys(item.scores).filter(id => members.some(m => m.id === id));
+      if (!ids.length) continue;  // 이 방에 없는 이름만 있던 판은 버린다
+      ids.forEach(id => { pending.draft[id] = String(item.scores[id]); });
+      pending.sources = (pending.sources || []).filter(s => s.from !== item.from);
+      addPendingSources(pending, item.from || '다른 방', ids);
+      pending.draftDate = item.date || '';
+      savePendingForRoom(roomId, pending);
+      return { ids, from: item.from, date: item.date, rest: pending.queue.length };
+    }
+    savePendingForRoom(roomId, pending);
+    return null;
+  }
+
+  // 이 방 초안(다른 방에서 온 점수 + 직접 입력한 점수)을 점수 입력칸에 반영한다
+  function applyDraftToInputs(roomId, opts) {
+    if (roomId !== curRoomId) return false;
+    if (editingGameId) return false;
+    Object.keys(pending.draft).forEach(id => {
+      if (!members.some(m => m.id === id)) delete pending.draft[id];
+    });
+    let promoted = null;
+    if (!Object.keys(pending.draft).length && pending.queue.length) promoted = promoteNextQueued(roomId);
+    const ids = Object.keys(pending.draft).filter(id => members.some(m => m.id === id));
+    scores = {};
+    ids.forEach(id => { scores[id] = String(pending.draft[id]); });
+    if (ids.length) {
+      const addIds = promoted ? ids.slice() : ids.filter(id => !activeIds.includes(id));
+      if (addIds.length) {
+        activeIds = promoted ? addIds : activeIds.concat(addIds);
+        const order = new Map(members.map((m, i) => [m.id, i]));
+        activeIds.sort((a, b) => (order.get(a) ?? 9999) - (order.get(b) ?? 9999));
+        writeLS(K_ACTIVE, activeIds);
+      }
+    }
+    if ((promoted || (opts && opts.useDate)) && pending.draftDate && $('gameDateInput')) {
+      $('gameDateInput').value = pending.draftDate;
+    }
+    return !!(promoted || ids.length);
+  }
+
+  // 판을 기록한 뒤: 이 방 초안을 비우고, 대기 중인 다음 판 점수가 있으면 바로 올린다
+  function afterGameSaved() {
+    pending.draft = {};
+    pending.sources = [];
+    pending.draftDate = '';
+    pending.savedAt = Date.now();
+    const promoted = promoteNextQueued(curRoomId);
+    scores = {};
+    if (promoted) {
+      const ids = Object.keys(pending.draft).filter(id => members.some(m => m.id === id));
+      ids.forEach(id => { scores[id] = String(pending.draft[id]); });
+      activeIds = ids.slice();
+      const order = new Map(members.map((m, i) => [m.id, i]));
+      activeIds.sort((a, b) => (order.get(a) ?? 9999) - (order.get(b) ?? 9999));
+      writeLS(K_ACTIVE, activeIds);
+      if (pending.draftDate && $('gameDateInput')) $('gameDateInput').value = pending.draftDate;
+    }
+    return promoted;
+  }
+
+  // 한 방의 판 결과를 이름이 같은 멤버가 있는 다른 방들로 전달한다
+  function propagateScoresToOtherRooms(results, gameDate) {
+    const fromName = roomNameOf(curRoomId) || roomWord();
+    const players = results.map(r => ({
+      name: String(r.name == null ? '' : r.name).trim(),
+      score: Number(r.rawScore ?? r.score)
+    })).filter(p => p.name && isFinite(p.score));
+    if (!players.length) return [];
+    const sent = [];
+    rooms.forEach(rm => {
+      if (!rm || rm.id === curRoomId) return;
+      const list = membersOfRoom(rm.id);
+      if (!list.length) return;
+      const bundle = {};
+      const ids = [];
+      players.forEach(p => {
+        const hit = list.find(m => String(m.name == null ? '' : m.name).trim() === p.name);
+        if (!hit || bundle[hit.id] !== undefined) return;
+        bundle[hit.id] = String(p.score);
+        ids.push(hit.id);
+      });
+      if (!ids.length) return;
+      const pd = readPendingRaw(rm.id);
+      const filled = ids.filter(id => pd.draft[id] !== undefined && String(pd.draft[id]) !== '');
+      if (filled.length) {
+        // 이미 채워진 칸이 있으면 덮지 않고 판 단위로 대기열에 쌓는다 (연속 판 보호)
+        const last = pd.queue[pd.queue.length - 1];
+        const lastIds = last ? Object.keys(last.scores) : [];
+        const overlapsLast = ids.some(id => lastIds.includes(id));
+        if (last && !overlapsLast) {
+          // 같은 판을 다른 방들이 나눠 친 경우 → 대기열의 같은 판에 인원만 합친다
+          ids.forEach(id => { last.scores[id] = bundle[id]; });
+          last.from = joinFromNames(last.from, fromName);
+          if (!last.date) last.date = gameDate || '';
+        } else {
+          pd.queue.push({ scores: bundle, from: fromName, at: Date.now(), date: gameDate || '' });
+        }
+        savePendingForRoom(rm.id, pd);
+        sent.push({ roomId: rm.id, name: rm.name, count: ids.length, how: 'queue' });
+      } else {
+        // 빈 칸에만 채운다 (부분 합치기: 4명 방 + 4명 방 → 8명 방)
+        ids.forEach(id => { pd.draft[id] = bundle[id]; });
+        addPendingSources(pd, fromName, ids);
+        if (!pd.draftDate) pd.draftDate = gameDate || '';
+        savePendingForRoom(rm.id, pd);
+        sent.push({ roomId: rm.id, name: rm.name, count: ids.length, how: 'draft' });
+      }
+    });
+    return sent;
+  }
+
+  // 다른 기기(사람)가 올린 초안·대기열 반영
+  function applyRemotePending(roomId, cell, opts) {
+    if (!cell || typeof cell !== 'object') return false;
+    const key = appliedKey(roomId, 'pending');
+    const at = Number(cell.at) || 0;
+    if (cell.cid === SYNC.cid) {
+      if (at > (SYNC.appliedAt[key] || 0)) SYNC.appliedAt[key] = at;
+      return false;
+    }
+    if (SYNC.appliedAt[key] === at) return false;
+    if (opts && opts.force && SYNC.appliedAt[key] && SYNC.appliedAt[key] > at) return false;
+    let val;
+    try { val = JSON.parse(cell.v); } catch { return false; }
+    const remote = normalizePending(val);
+    const local = roomId === curRoomId ? pending : readPendingRaw(roomId);
+    let changed = false;
+    // 내가 입력 중인 칸(비어 있지 않은 값)은 그대로 두고, 빈 칸만 채운다
+    Object.keys(remote.draft).forEach(id => {
+      const cur = local.draft[id];
+      if (cur === undefined || String(cur) === '') { local.draft[id] = remote.draft[id]; changed = true; }
+    });
+    const qSig = JSON.stringify(remote.queue);
+    if (JSON.stringify(local.queue) !== qSig) { local.queue = remote.queue; changed = true; }
+    remote.sources.forEach(s => {
+      if (!local.sources.some(x => x.from === s.from && x.at === s.at)) { local.sources.push(s); changed = true; }
+    });
+    if (!local.draftDate && remote.draftDate) local.draftDate = remote.draftDate;
+    if (Number(remote.savedAt) > Number(local.savedAt || 0)) {
+      // 다른 기기에서 판을 기록해 초안이 비었다 → 자동으로 채워 둔 값만 정리한다
+      Object.keys(local.draft).forEach(id => {
+        const auto = local.sources.some(s => (s.ids || []).includes(id));
+        if (auto && remote.draft[id] === undefined) { delete local.draft[id]; changed = true; }
+      });
+      local.savedAt = remote.savedAt;
+    }
+    SYNC.appliedAt[key] = at;
+    writePendingCache(roomId, local);
+    if (roomId !== curRoomId) return false;
+    pending = local;
+    if (applyDraftToInputs(roomId)) changed = true;
+    return changed;
+  }
+
+  // 입력 카드의 '다른 방에서 온 점수' 안내 + 지우기 버튼
+  function renderIncomingNote() {
+    const box = $('incomingBox');
+    if (!box) return;
+    Object.keys(pending.draft).forEach(id => { if (!members.some(m => m.id === id)) delete pending.draft[id]; });
+    const autoIds = draftAutoIds();
+    const filledAuto = Object.keys(pending.draft).filter(id => autoIds.has(id) && String(pending.draft[id]) !== '');
+    const q = pending.queue.length;
+    const froms = [...new Set((pending.sources || []).map(s => s.from).filter(Boolean))];
+    if (!filledAuto.length && !q) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    const lines = [];
+    if (filledAuto.length) {
+      lines.push(`📥 ${froms.length ? escHtml(froms.join('·')) + '에서 ' : ''}점수 ${filledAuto.length}명 자동 입력됨`);
+    }
+    if (q > 0) lines.push(`⏳ 다음 판 점수 ${q}판 대기 중`);
+    lines.push('<span style="font-weight:600;color:var(--ink-muted);">점수가 맞는지 확인하고 판 기록을 눌러 주세요.</span>');
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+        <div style="font-size:12.5px;line-height:1.5;font-weight:800;color:var(--win);">${lines.join('<br>')}</div>
+        <button type="button" class="btn-ghost" id="btnClearIncoming" style="padding:3px 9px;font-size:11.5px;white-space:nowrap;flex:0 0 auto;">지우기</button>
+      </div>`;
+    const btn = $('btnClearIncoming');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        $('modalTitle').textContent = '전달된 점수 지우기';
+        $('modalDesc').textContent = '다른 방에서 자동으로 들어온 점수와 대기 중인 다음 판 점수를 지웁니다. 이 방에 직접 입력한 점수는 그대로 남아요.';
+        pendingModalAction = clearIncomingScores;
+        $('confirmModal').classList.add('open');
+      });
+    }
+  }
+
+  function clearIncomingScores() {
+    const autoIds = draftAutoIds();
+    autoIds.forEach(id => { delete pending.draft[id]; });
+    pending.queue = [];
+    pending.sources = [];
+    pending.draftDate = '';
+    savePendingForRoom(curRoomId, pending);
+    scores = {};
+    Object.keys(pending.draft).forEach(id => {
+      if (members.some(m => m.id === id)) scores[id] = String(pending.draft[id]);
+    });
+    activeIds = activeIds.filter(id => !(autoIds.has(id) && scores[id] === undefined));
+    writeLS(K_ACTIVE, activeIds);
+    renderAll();
+    showToast('전달된 점수를 지웠어요.');
+  }
 
   function loadRoomState() {
     members = readLS(K_MEMBERS, JSON.parse(JSON.stringify(defaultMembers)));
     rules = { ...defaultRules, ...readLS(K_DEFAULTS, {}) };
     games = readLS(K_GAMES, []);
     activeIds = readLS(K_ACTIVE, members.map(m => m.id));
+    pending = readPendingRaw(curRoomId);
     scores = {};
     teams = {};
     tieOrder = {};
@@ -1892,6 +2272,8 @@
       const dataObj = curRoomId === 'default' ? SYNC.lastSnap : (SYNC.lastSnap.subData && SYNC.lastSnap.subData[curRoomId]);
       applyRoomData(curRoomId, dataObj, { force: true });
     }
+    // 이 방에 들어오자마자: 다른 방에서 온 점수가 있으면 입력칸에 올린다
+    applyDraftToInputs(curRoomId, { useDate: true });
     renderRoomBar();
     renderAll();
     if (!(opts && opts.silent)) {
@@ -2632,12 +3014,14 @@
         let v = e.target.value;
         if (v !== '' && Number(v) > 300) v = '300';
         scores[m.id] = v;
+        setDraftScore(m.id, v);  // 방을 바꿔도 입력 중인 점수가 남게 이 방 초안에도 저장
         updateLiveScoreBadges();
       });
       list.appendChild(item);
     });
     renderTeamScoreboard(sel);
     renderTieBreakerBox(sel);
+    renderIncomingNote();
   }
 
   function renderTeamScoreboard(sel) {
@@ -2968,6 +3352,11 @@
           tieOrder = g.tieOrder ? { ...g.tieOrder } : {};
           if (g.rules) rules = { ...rules, ...g.rules };
           if (g.playMode) rules.playMode = g.playMode;
+          // 수정 중에는 다른 방에서 온 점수와 섞이지 않게 이 방 초안을 비워 둔다
+          pending.draft = {};
+          pending.sources = [];
+          pending.draftDate = '';
+          savePendingForRoom(curRoomId, pending);
           writeLS(K_ACTIVE, activeIds);
           renderAll();
           // Switch to play tab on mobile
@@ -3046,10 +3435,10 @@
       }
       editingGameId = null;
       writeLS(K_GAMES, games);
-      scores = {};
+      const promotedEdit = afterGameSaved();
       tieOrder = {};
       renderAll();
-      showToast(`${idx + 1}판 수정 완료!`);
+      showToast(`${idx + 1}판 수정 완료!` + (promotedEdit ? ' · 대기 중이던 다음 판 점수를 올렸어요.' : ''));
     } else {
       games.push({
         id: 'g_' + Date.now(),
@@ -3062,10 +3451,15 @@
         results
       });
       writeLS(K_GAMES, games);
-      scores = {};
+      // 이름이 같은 멤버가 있는 다른 방에도 이 판 점수를 넣어 준다
+      const sent = propagateScoresToOtherRooms(results, chosenDate);
+      const promoted = afterGameSaved();
       tieOrder = {};
       renderAll();
-      showToast(`${games.length}판 기록 완료!`);
+      let msg = `${games.length}판 기록 완료!`;
+      if (sent.length) msg += ` · 같은 이름 점수를 ${sent.length}개 ${roomWord()}에 보냈어요`;
+      if (promoted) msg += ` · 대기 점수 1판 입력됨${promoted.rest ? ` (${promoted.rest}판 더 대기)` : ''}`;
+      showToast(msg);
     }
   }
 
@@ -3745,6 +4139,7 @@
       const delId = curRoomId;
       flushPendingPushes();  // 지우는 모임으로 밀린 저장이 남지 않게 먼저 마무리
       ROOM_SCOPED.forEach(k => { try { localStorage.removeItem(scopedKeyFor(k, delId)); } catch {} });
+      try { localStorage.removeItem(pendingKeyFor(delId)); } catch {}   // 전달된 점수 초안·대기열도 함께 정리
       rooms = rooms.filter(x => x.id !== delId);
       saveRooms();
       deleteRoomRemote(delId);
@@ -3813,6 +4208,7 @@
   }
 
   renderRoomBar();
+  applyDraftToInputs(curRoomId, { useDate: true });
   renderAll();
 
   if (SYNC.on) {
