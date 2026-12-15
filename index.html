@@ -1996,9 +1996,15 @@
     savePendingForRoom(curRoomId, pending);
   }
 
-  // 이 점수가 어느 방에서 전달된 것인지 → 같은 판이 그 방으로 되돌아가 중복되지 않게 한다
-  function draftOriginOf(memberId) {
-    return (pending.origin && pending.origin[memberId]) || '';
+  // 이 점수가 어느 방에서 전달된 것인지(이름 기준) → 같은 판이 그 방으로 되돌아가 중복되지 않게 한다
+  function draftOriginOf(name) {
+    const key = String(name == null ? '' : name).trim();
+    return (pending.origin && pending.origin[key]) || '';
+  }
+
+  function memberNameById(id) {
+    const m = members.find(x => x.id === id);
+    return m ? String(m.name == null ? '' : m.name).trim() : '';
   }
 
   function joinFromNames(a, b) {
@@ -2030,7 +2036,10 @@
       ids.forEach(id => { pending.draft[id] = String(item.scores[id]); });
       pending.sources = (pending.sources || []).filter(s => s.from !== item.from);
       addPendingSources(pending, item.from || '다른 방', ids);
-      if (item.fromId) ids.forEach(id => { pending.origin[id] = item.fromId; });
+      if (item.fromId) ids.forEach(id => {
+        const nm = memberNameById(id);
+        if (nm) pending.origin[nm] = item.fromId;
+      });
       pending.draftDate = item.date || '';
       savePendingForRoom(roomId, pending);
       return { ids, from: item.from, date: item.date, rest: pending.queue.length };
@@ -2102,16 +2111,18 @@
       if (!list.length) return;
       const bundle = {};
       const ids = [];
+      const nameById = {};
       players.forEach(p => {
         const hit = list.find(m => String(m.name == null ? '' : m.name).trim() === p.name);
         if (!hit || bundle[hit.id] !== undefined) return;
         bundle[hit.id] = String(p.score);
+        nameById[hit.id] = p.name;
         ids.push(hit.id);
       });
       if (!ids.length) return;
       const pd = readPendingRaw(rm.id);
       // 이 방에서 이미 온 점수는 그 방으로 되돌려 보내지 않는다 (같은 판이 양쪽에 중복 기록되는 것 방지)
-      const sendIds = ids.filter(id => draftOriginOf(id) !== rm.id);
+      const sendIds = ids.filter(id => draftOriginOf(nameById[id]) !== rm.id);
       if (!sendIds.length) return;
       const sendBundle = {};
       sendIds.forEach(id => { sendBundle[id] = bundle[id]; });
@@ -2133,7 +2144,7 @@
         sent.push({ roomId: rm.id, name: rm.name, count: sendIds.length, how: 'queue' });
       } else {
         // 빈 칸에만 채운다 (부분 합치기: 4명 방 + 4명 방 → 8명 방)
-        sendIds.forEach(id => { pd.draft[id] = sendBundle[id]; pd.origin[id] = curRoomId; });
+        sendIds.forEach(id => { pd.draft[id] = sendBundle[id]; pd.origin[nameById[id]] = curRoomId; });
         addPendingSources(pd, fromName, sendIds);
         if (!pd.draftDate) pd.draftDate = gameDate || '';
         savePendingForRoom(rm.id, pd);
@@ -2164,9 +2175,11 @@
       const cur = local.draft[id];
       if (cur === undefined || String(cur) === '') {
         local.draft[id] = remote.draft[id];
-        if (remote.origin[id]) local.origin[id] = remote.origin[id];
         changed = true;
       }
+    });
+    Object.keys(remote.origin).forEach(nm => {
+      if (!local.origin[nm]) { local.origin[nm] = remote.origin[nm]; changed = true; }
     });
     const qSig = JSON.stringify(remote.queue);
     if (JSON.stringify(local.queue) !== qSig) { local.queue = remote.queue; changed = true; }
@@ -2178,7 +2191,7 @@
       // 다른 기기에서 판을 기록해 초안이 비었다 → 자동으로 채워 둔 값만 정리한다
       Object.keys(local.draft).forEach(id => {
         const auto = local.sources.some(s => (s.ids || []).includes(id));
-        if (auto && remote.draft[id] === undefined) { delete local.draft[id]; delete local.origin[id]; changed = true; }
+        if (auto && remote.draft[id] === undefined) { delete local.draft[id]; const nm = memberNameById(id); if (nm) delete local.origin[nm]; changed = true; }
       });
       local.savedAt = remote.savedAt;
     }
@@ -2225,7 +2238,7 @@
 
   function clearIncomingScores() {
     const autoIds = draftAutoIds();
-    autoIds.forEach(id => { delete pending.draft[id]; delete pending.origin[id]; });
+    autoIds.forEach(id => { delete pending.draft[id]; const nm = memberNameById(id); if (nm) delete pending.origin[nm]; });
     pending.queue = [];
     pending.sources = [];
     pending.draftDate = '';
