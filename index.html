@@ -1862,6 +1862,7 @@
   let tieOrder = {}; // { memberId: number } lower = higher rank when tied
   let pending = emptyPending(); // 현재 방의 '다른 방에서 온 점수' 초안·대기열
   let editingGameId = null;
+  let mergeSameGame = true; // 다른 방에서 온 점수로 기록할 때 '같은 판(1판으로 합산)' 체크 상태
   let editMemberMode = false;
   let pendingModalAction = null;
   let roomModalMode = 'create'; // 'create' | 'rename'
@@ -1870,7 +1871,8 @@
      한 방에서 판을 기록하면, 이름이 같은 멤버가 있는 다른 방의 점수 입력칸에 그 점수를 채워 준다.
      이미 채워진 칸이 있으면 판 단위(대기열)로 쌓아 두고, 그 방에서 판을 기록할 때마다 다음 판 점수가 자동으로 올라온다. */
   function emptyPending() {
-    return { draft: {}, origin: {}, queue: [], sources: [], draftDate: '', savedAt: 0 };
+    // groupOrigin: { 이름: gameGroupId } — 이 점수가 어느 판(같은 판 꼬리표)에서 왔는지
+    return { draft: {}, origin: {}, groupOrigin: {}, queue: [], sources: [], draftDate: '', savedAt: 0 };
   }
 
   function pendingKeyFor(roomId) {
@@ -1898,7 +1900,14 @@
           s[id] = String(v);
         });
         if (!Object.keys(s).length) return;
-        out.queue.push({ scores: s, from: String(q.from || ''), fromId: String(q.fromId || ''), at: Number(q.at) || 0, date: typeof q.date === 'string' ? q.date : '' });
+        const groups = {};
+        if (q.groups && typeof q.groups === 'object') {
+          Object.keys(q.groups).forEach(id => {
+            const v = q.groups[id];
+            if (typeof v === 'string' && v) groups[String(id)] = v;
+          });
+        }
+        out.queue.push({ scores: s, from: String(q.from || ''), fromId: String(q.fromId || ''), at: Number(q.at) || 0, date: typeof q.date === 'string' ? q.date : '', groups });
       });
     }
     if (Array.isArray(raw.sources)) {
@@ -1912,6 +1921,12 @@
       Object.keys(raw.origin).forEach(id => {
         const v = raw.origin[id];
         if (typeof v === 'string' && v) out.origin[String(id)] = v;
+      });
+    }
+    if (raw.groupOrigin && typeof raw.groupOrigin === 'object') {
+      Object.keys(raw.groupOrigin).forEach(id => {
+        const v = raw.groupOrigin[id];
+        if (typeof v === 'string' && v) out.groupOrigin[String(id)] = v;
       });
     }
     out.savedAt = Number(raw.savedAt) || 0;
@@ -1991,8 +2006,14 @@
 
   function setDraftScore(memberId, value) {
     const v = value === undefined || value === null ? '' : String(value);
-    if (v === '') delete pending.draft[memberId];
-    else pending.draft[memberId] = v;
+    if (v === '') {
+      delete pending.draft[memberId];
+      // 점수를 지우면 '같은 판' 꼬리표도 같이 지운다 (안 남은 점수로 판을 묶지 않게)
+      const nm = memberNameById(memberId);
+      if (nm && pending.groupOrigin) delete pending.groupOrigin[nm];
+    } else {
+      pending.draft[memberId] = v;
+    }
     savePendingForRoom(curRoomId, pending);
   }
 
@@ -2000,6 +2021,35 @@
   function draftOriginOf(name) {
     const key = String(name == null ? '' : name).trim();
     return (pending.origin && pending.origin[key]) || '';
+  }
+
+  /* ===== 같은 판 중복 내기 합산 =====
+     한 게임을 두 가지 내기로 기록하면(예: 방 A 팀바리 → 방 B 갠바리로 점수가 넘어간 경우)
+     돈·음료는 두 내기 모두 합산하되, 총 판수·개인별 판수·에버는 1판으로만 센다.
+     판을 묶는 꼬리표가 gameGroupId 이고, 점수를 다른 방으로 넘길 때도 같이 전달한다.
+     체크를 풀면 새 꼬리표를 받아 별도 판(2판)으로 기록된다. */
+  function newGameGroupId() {
+    return 'grp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  // 판 하나의 꼬리표. 구버전(꼬리표 없음)은 판 id 로 각각 따로 센다
+  function gameGroupKeyOf(g) {
+    if (g && g.gameGroupId) return String(g.gameGroupId);
+    const room = g && g._roomId ? String(g._roomId) : '';
+    return 'id:' + room + ':' + String((g && g.id) || '');
+  }
+
+  // 같은 판으로 묶인 내기를 1판으로 세는 실제 판수
+  function countGameGroups(srcGames) {
+    const set = new Set();
+    (srcGames || []).forEach(g => set.add(gameGroupKeyOf(g)));
+    return set.size;
+  }
+
+  // 이 이름으로 넘어온 점수가 어느 판에서 왔는지
+  function draftGroupOf(name) {
+    const key = String(name == null ? '' : name).trim();
+    return (pending.groupOrigin && pending.groupOrigin[key]) || '';
   }
 
   function memberNameById(id) {
@@ -2038,7 +2088,11 @@
       addPendingSources(pending, item.from || '다른 방', ids);
       if (item.fromId) ids.forEach(id => {
         const nm = memberNameById(id);
-        if (nm) pending.origin[nm] = item.fromId;
+        if (nm) {
+          pending.origin[nm] = item.fromId;
+          const gid = item.groups && item.groups[id];
+          if (gid) pending.groupOrigin[nm] = gid;
+        }
       });
       pending.draftDate = item.date || '';
       savePendingForRoom(roomId, pending);
@@ -2079,9 +2133,11 @@
   function afterGameSaved() {
     pending.draft = {};
     pending.origin = {};
+    pending.groupOrigin = {};
     pending.sources = [];
     pending.draftDate = '';
     pending.savedAt = Date.now();
+    mergeSameGame = true; // 다음에 넘어오는 점수는 다시 '같은 판' 합산이 기본
     const promoted = promoteNextQueued(curRoomId);
     scores = {};
     if (promoted) {
@@ -2097,7 +2153,8 @@
   }
 
   // 한 방의 판 결과를 이름이 같은 멤버가 있는 다른 방들로 전달한다
-  function propagateScoresToOtherRooms(results, gameDate) {
+  // gameGroupId: 이 판의 '같은 판' 꼬리표 — 받는 방에서 1판으로 합산할 수 있게 같이 보낸다
+  function propagateScoresToOtherRooms(results, gameDate, gameGroupId) {
     const fromName = roomNameOf(curRoomId) || roomWord();
     const players = results.map(r => ({
       name: String(r.name == null ? '' : r.name).trim(),
@@ -2137,14 +2194,24 @@
           sendIds.forEach(id => { last.scores[id] = sendBundle[id]; });
           last.from = joinFromNames(last.from, fromName);
           if (!last.date) last.date = gameDate || '';
+          if (gameGroupId) {
+            last.groups = last.groups || {};
+            sendIds.forEach(id => { last.groups[id] = gameGroupId; });
+          }
         } else {
-          pd.queue.push({ scores: sendBundle, from: fromName, fromId: curRoomId, at: Date.now(), date: gameDate || '' });
+          const groups = {};
+          if (gameGroupId) sendIds.forEach(id => { groups[id] = gameGroupId; });
+          pd.queue.push({ scores: sendBundle, from: fromName, fromId: curRoomId, at: Date.now(), date: gameDate || '', groups });
         }
         savePendingForRoom(rm.id, pd);
         sent.push({ roomId: rm.id, name: rm.name, count: sendIds.length, how: 'queue' });
       } else {
         // 빈 칸에만 채운다 (부분 합치기: 4명 방 + 4명 방 → 8명 방)
-        sendIds.forEach(id => { pd.draft[id] = sendBundle[id]; pd.origin[nameById[id]] = curRoomId; });
+        sendIds.forEach(id => {
+          pd.draft[id] = sendBundle[id];
+          pd.origin[nameById[id]] = curRoomId;
+          if (gameGroupId) pd.groupOrigin[nameById[id]] = gameGroupId;
+        });
         addPendingSources(pd, fromName, sendIds);
         if (!pd.draftDate) pd.draftDate = gameDate || '';
         savePendingForRoom(rm.id, pd);
@@ -2181,6 +2248,9 @@
     Object.keys(remote.origin).forEach(nm => {
       if (!local.origin[nm]) { local.origin[nm] = remote.origin[nm]; changed = true; }
     });
+    Object.keys(remote.groupOrigin).forEach(nm => {
+      if (!local.groupOrigin[nm]) { local.groupOrigin[nm] = remote.groupOrigin[nm]; changed = true; }
+    });
     const qSig = JSON.stringify(remote.queue);
     if (JSON.stringify(local.queue) !== qSig) { local.queue = remote.queue; changed = true; }
     remote.sources.forEach(s => {
@@ -2191,7 +2261,7 @@
       // 다른 기기에서 판을 기록해 초안이 비었다 → 자동으로 채워 둔 값만 정리한다
       Object.keys(local.draft).forEach(id => {
         const auto = local.sources.some(s => (s.ids || []).includes(id));
-        if (auto && remote.draft[id] === undefined) { delete local.draft[id]; const nm = memberNameById(id); if (nm) delete local.origin[nm]; changed = true; }
+        if (auto && remote.draft[id] === undefined) { delete local.draft[id]; const nm = memberNameById(id); if (nm) { delete local.origin[nm]; delete local.groupOrigin[nm]; } changed = true; }
       });
       local.savedAt = remote.savedAt;
     }
@@ -2219,12 +2289,33 @@
     }
     if (q > 0) lines.push(`⏳ 다음 판 점수 ${q}판 대기 중`);
     lines.push('<span style="font-weight:600;color:var(--ink-muted);">점수가 맞는지 확인하고 판 기록을 눌러 주세요.</span>');
+    // 이 점수가 어느 판에서 왔는지 알 수 있으면 '같은 판(1판으로 합산)' 선택지를 띄운다
+    const hasGroupTag = filledAuto.some(id => draftGroupOf(memberNameById(id)));
+    const mergeHint = mergeSameGame
+      ? '돈·음료는 합산하고, 총 판수·개인 판수·에버는 1판으로 세요.'
+      : '체크를 풀면 별도 판(2판)으로 세요.';
+    const mergeHtml = hasGroupTag ? `
+      <label style="display:flex;align-items:center;gap:6px;margin-top:7px;font-size:12.5px;font-weight:800;color:var(--ink);cursor:pointer;">
+        <input type="checkbox" id="chkSameGame" style="width:auto;" ${mergeSameGame ? 'checked' : ''}>
+        <span>같은 판 내기 (판수 1판으로 합산)</span>
+      </label>
+      <div id="sameGameHint" style="font-size:11.5px;color:var(--ink-muted);margin-top:2px;line-height:1.45;">${mergeHint}</div>` : '';
     box.classList.remove('hidden');
     box.innerHTML = `
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
         <div style="font-size:12.5px;line-height:1.5;font-weight:800;color:var(--win);">${lines.join('<br>')}</div>
         <button type="button" class="btn-ghost" id="btnClearIncoming" style="padding:3px 9px;font-size:11.5px;white-space:nowrap;flex:0 0 auto;">지우기</button>
-      </div>`;
+      </div>${mergeHtml}`;
+    const chk = $('chkSameGame');
+    if (chk) {
+      chk.addEventListener('change', () => {
+        mergeSameGame = !!chk.checked;
+        const hint = $('sameGameHint');
+        if (hint) hint.textContent = mergeSameGame
+          ? '돈·음료는 합산하고, 총 판수·개인 판수·에버는 1판으로 세요.'
+          : '체크를 풀면 별도 판(2판)으로 세요.';
+      });
+    }
     const btn = $('btnClearIncoming');
     if (btn) {
       btn.addEventListener('click', () => {
@@ -2238,7 +2329,7 @@
 
   function clearIncomingScores() {
     const autoIds = draftAutoIds();
-    autoIds.forEach(id => { delete pending.draft[id]; const nm = memberNameById(id); if (nm) delete pending.origin[nm]; });
+    autoIds.forEach(id => { delete pending.draft[id]; const nm = memberNameById(id); if (nm) { delete pending.origin[nm]; delete pending.groupOrigin[nm]; } });
     pending.queue = [];
     pending.sources = [];
     pending.draftDate = '';
@@ -2977,7 +3068,7 @@
       $('btnBottomSave').textContent = '✅ 수정 저장';
       $('btnCancelEdit').classList.remove('hidden');
     } else {
-      $('nextGameLabel').textContent = `${games.length + 1}판`;
+      $('nextGameLabel').textContent = `${countGameGroups(games) + 1}판`;
       $('btnSaveGame').textContent = '이 판 기록하기';
       $('btnBottomSave').textContent = '✅ 판 기록하기';
       $('btnCancelEdit').classList.add('hidden');
@@ -3212,18 +3303,28 @@
   }
 
   // srcGames: 집계할 판 목록(기본은 지금 모임). keyBy='name'이면 모임이 달라도 같은 이름을 한 사람으로 합산한다.
+  // 돈·음료·1등 횟수는 내기마다 모두 합산하지만,
+  // 판수(games)·점수 합(에버)은 같은 판(gameGroupId)에 두 번 들어간 경우 1번만 센다.
   function calcTotals(srcGames = games, keyBy = 'id') {
     const totals = {};
+    const groupSeen = {}; // key -> Set(판 꼬리표)
     let totalPot = 0;
     (srcGames || []).forEach(g => {
+      const gkey = gameGroupKeyOf(g);
       (g.results || []).forEach(r => {
         const key = keyBy === 'name' ? r.name : r.id;
-        if (!totals[key]) totals[key] = { id: r.id, name: r.name, net: 0, drinks: 0, wins: 0, games: 0, rawSum: 0, scoreSum: 0 };
+        if (!totals[key]) {
+          totals[key] = { id: r.id, name: r.name, net: 0, drinks: 0, wins: 0, games: 0, rawSum: 0, scoreSum: 0 };
+          groupSeen[key] = new Set();
+        }
         totals[key].net += (Number(r.delta) || 0);
         totals[key].drinks += (Number(r.drinks) || 0);
-        totals[key].games += 1;
-        totals[key].rawSum += (r.rawScore ?? r.score);
-        totals[key].scoreSum += r.score;
+        if (!groupSeen[key].has(gkey)) {
+          groupSeen[key].add(gkey);
+          totals[key].games += 1;
+          totals[key].rawSum += (r.rawScore ?? r.score);
+          totals[key].scoreSum += r.score;
+        }
         if (r.rank === 1) totals[key].wins += 1;
         if (r.delta > 0) totalPot += r.delta;
       });
@@ -3235,7 +3336,7 @@
     }).sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'ko'));
 
     const transfers = buildMinTransfers(list);
-    return { list, transfers, totalPot };
+    return { list, transfers, totalPot, gameCount: countGameGroups(srcGames), betCount: (srcGames || []).length };
   }
 
   // Greedy min-transfer matching: 송금 횟수를 가장 적게 만드는 조합
@@ -3265,9 +3366,13 @@
     const todayStr = localTodayStr();
     renderSettleScopeControls(isToday, srcGames, todayStr);
 
-    $('statGames').textContent = games.length + '판';
+    $('statGames').textContent = countGameGroups(games) + '판';
     $('statPot').textContent = fmtWon(roomTotals.totalPot);
-    $('historyCount').textContent = srcGames.length;
+    $('historyCount').textContent = (() => {
+      const gc = isToday ? countGameGroups(srcGames) : roomTotals.gameCount;
+      const bc = isToday ? srcGames.length : roomTotals.betCount;
+      return gc === bc ? `${bc}판` : `${gc}판 · 내기 ${bc}건`;
+    })();
 
     const cum = $('cumulativeList');
     if (list.length === 0) {
@@ -3317,8 +3422,12 @@
         ? `<div style="color:var(--ink-muted);font-size:13px;">오늘 기록된 판이 없어요.</div>`
         : `<div style="color:var(--ink-muted);font-size:13px;">기록이 쌓이면 여기에 표시됩니다.</div>`;
     } else {
+      // 같은 판으로 합산된 내기는 카드에 표시해 둠
+      const groupCount = {};
+      srcGames.forEach(g => { const k = gameGroupKeyOf(g); groupCount[k] = (groupCount[k] || 0) + 1; });
       hist.innerHTML = [...srcGames].reverse().map((g, idx) => {
         const gameNo = isToday ? `${g._roomName} ${g._roomIdx}판` : `${srcGames.length - idx}판`;
+        const sameTag = groupCount[gameGroupKeyOf(g)] > 1 ? ' · ↺ 같은 판(합산)' : '';
         // 오늘 통합 보기에서는 다른 모임의 판을 여기서 바로 고치지 않고, 그 모임으로 옮겨서 고친다
         const canEdit = !isToday || g._roomId === curRoomId;
         const isDrinkGame = g.playMode === 'drink' || g.playMode === 'team_drink';
@@ -3334,7 +3443,7 @@
             <div class="game-head">
               <div>
                 <span class="game-title">${gameNo}</span>
-                <span class="game-meta">${metaTxt}</span>
+                <span class="game-meta">${metaTxt}${sameTag}</span>
               </div>
               <div style="display:flex;gap:5px;">
                 ${canEdit
@@ -3455,6 +3564,12 @@
 
     const chosenDate = ($('gameDateInput') && $('gameDateInput').value) ? $('gameDateInput').value : localTodayStr();
 
+    // 다른 방에서 넘어온 점수면 '같은 판' 꼬리표를 이어받아 판수·에버가 1판으로 세지게 한다
+    // (체크를 풀었으면 새 꼬리표 → 별도 판)
+    const incomingGroup = sel.map(m => draftGroupOf(m.name)).find(Boolean) || '';
+    const sameGameMerged = !!(mergeSameGame && incomingGroup && !editingGameId);
+    const gameGroupId = sameGameMerged ? incomingGroup : newGameGroupId();
+
     if (editingGameId) {
       const idx = games.findIndex(x => x.id === editingGameId);
       if (idx >= 0) {
@@ -3477,6 +3592,7 @@
     } else {
       games.push({
         id: 'g_' + Date.now(),
+        gameGroupId,
         date: chosenDate,
         playMode: rules.playMode || 'solo',
         bet: (rules.playMode === 'drink' || rules.playMode === 'team_drink') ? 0 : rules.bet,
@@ -3486,12 +3602,13 @@
         results
       });
       writeLS(K_GAMES, games);
-      // 이름이 같은 멤버가 있는 다른 방에도 이 판 점수를 넣어 준다
-      const sent = propagateScoresToOtherRooms(results, chosenDate);
+      // 이름이 같은 멤버가 있는 다른 방에도 이 판 점수를 넣어 준다 (판 꼬리표도 같이 넘긴다)
+      const sent = propagateScoresToOtherRooms(results, chosenDate, gameGroupId);
       const promoted = afterGameSaved();
       tieOrder = {};
       renderAll();
-      let msg = `${games.length}판 기록 완료!`;
+      let msg = `${countGameGroups(games)}판 기록 완료!`;
+      if (sameGameMerged) msg += ' · 같은 판으로 합산';
       if (sent.length) msg += ` · 같은 이름 점수를 ${sent.length}개 ${roomWord()}에 보냈어요`;
       if (promoted) msg += ` · 대기 점수 1판 입력됨${promoted.rest ? ` (${promoted.rest}판 더 대기)` : ''}`;
       showToast(msg);
@@ -3502,7 +3619,9 @@
     if (settleScope === 'today') return buildTodayAllKakao();
     if (games.length === 0) return null;
     const { list, transfers } = calcTotals(games);
-    const lines = [`🎳 볼링 ${variName(rules.bet)} 정산 (총 ${games.length}판)`, ''];
+    const gc = countGameGroups(games);
+    const betTxt = games.length !== gc ? ` · 내기 ${games.length}건` : '';
+    const lines = [`🎳 볼링 ${variName(rules.bet)} 정산 (총 ${gc}판${betTxt})`, ''];
     lines.push('📊 누적 결과');
     list.forEach(x => {
       const sign = x.net > 0 ? '+' : '';
@@ -3535,9 +3654,13 @@
       if (!roomCount.has(g._roomId)) { roomCount.set(g._roomId, 0); roomOrder.push(g._roomId); }
       roomCount.set(g._roomId, roomCount.get(g._roomId) + 1);
     });
-    const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${formatDateKo(todayStr)} · 총 ${srcGames.length}판 (${roomWord()} ${roomCount.size}곳)`];
+    const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${formatDateKo(todayStr)} · 총 ${countGameGroups(srcGames)}판${srcGames.length !== countGameGroups(srcGames) ? ` · 내기 ${srcGames.length}건` : ''} (${roomWord()} ${roomCount.size}곳)`];
     if (roomCount.size > 1) {
-      lines.push('🏠 ' + roomOrder.map(id => `${(rooms.find(r => r.id === id) || {}).name || '모임'} ${roomCount.get(id)}판`).join(' · '));
+      lines.push('🏠 ' + roomOrder.map(id => {
+        const rg = srcGames.filter(g => g._roomId === id);
+        const gc = countGameGroups(rg);
+        return `${(rooms.find(r => r.id === id) || {}).name || '모임'} ${gc}판${rg.length !== gc ? `(내기 ${rg.length}건)` : ''}`;
+      }).join(' · '));
     }
     lines.push('', '📊 통합 결과');
     list.forEach((x, i) => {
@@ -3562,7 +3685,8 @@
       const roomGames = srcGames.filter(g => g._roomId === id)
         .sort((a, b) => a._roomIdx - b._roomIdx);
       if (i > 0) lines.push('');
-      lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomGames.length}판)`);
+      const roomGroupCount = countGameGroups(roomGames);
+      lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomGroupCount}판${roomGames.length !== roomGroupCount ? ` · 내기 ${roomGames.length}건` : ''})`);
       roomGames.forEach(g => {
         lines.push(...kakaoGameBlock(g, `${g._roomIdx}판`));
       });
@@ -3708,12 +3832,16 @@
     if (!note) return;
     if (isToday) {
       const roomN = new Set(srcGames.map(g => g._roomId)).size;
+      const gc = countGameGroups(srcGames);
+      const betTxt = srcGames.length !== gc ? ` · 내기 ${srcGames.length}건` : '';
       note.textContent = srcGames.length
-        ? `📅 ${formatDateKo(todayStr)} · ${word} ${roomN}곳 · 총 ${srcGames.length}판`
+        ? `📅 ${formatDateKo(todayStr)} · ${word} ${roomN}곳 · 총 ${gc}판${betTxt}`
         : `📅 ${formatDateKo(todayStr)}`;
     } else {
       const rm = rooms.find(r => r.id === curRoomId);
-      note.textContent = `${rm ? rm.name : '이 ' + word} · 전체 기간 ${games.length}판`;
+      const gc = countGameGroups(games);
+      const betTxt = games.length !== gc ? ` · 내기 ${games.length}건` : '';
+      note.textContent = `${rm ? rm.name : '이 ' + word} · 전체 기간 ${gc}판${betTxt}`;
     }
   }
 
@@ -3724,16 +3852,21 @@
 
     srcGames.forEach(g => {
       const d = getGameDate(g);
+      const gkey = gameGroupKeyOf(g);
       dateSet.add(d);
       g.results.forEach(r => {
         const key = r.name;
         if (!byPlayer[key]) {
-          byPlayer[key] = { name: r.name, net: 0, drinks: 0, games: 0, wins: 0, rawSum: 0, days: new Set() };
+          byPlayer[key] = { name: r.name, net: 0, drinks: 0, games: 0, wins: 0, rawSum: 0, days: new Set(), groups: new Set() };
         }
         byPlayer[key].net += (Number(r.delta) || 0);
         byPlayer[key].drinks += (Number(r.drinks) || 0);
-        byPlayer[key].games += 1;
-        byPlayer[key].rawSum += (r.rawScore ?? r.score);
+        // 판수·에버는 같은 판(gameGroupId)에 두 번 들어가도 1번만 센다
+        if (!byPlayer[key].groups.has(gkey)) {
+          byPlayer[key].groups.add(gkey);
+          byPlayer[key].games += 1;
+          byPlayer[key].rawSum += (r.rawScore ?? r.score);
+        }
         byPlayer[key].days.add(d);
         if (r.rank === 1) byPlayer[key].wins += 1;
       });
@@ -3748,7 +3881,7 @@
       selectedPlayerFilter = 'all';
     }
 
-    $('dateTotalBadge').textContent = `${dates.length}일 · ${srcGames.length}판`;
+    $('dateTotalBadge').textContent = `${dates.length}일 · ${countGameGroups(srcGames)}판`;
 
     const plEl = $('playerLifetimeList');
     if (players.length === 0) {
@@ -3826,7 +3959,7 @@
         <div class="date-group">
           <div class="date-group-head">
             <span class="date-group-title">${formatDateKo(d)}</span>
-            <span style="font-size:12px;color:var(--ink-muted);font-weight:700;">${dayGames.length}판</span>
+            <span style="font-size:12px;color:var(--ink-muted);font-weight:700;">${countGameGroups(dayGames)}판${dayGames.length !== countGameGroups(dayGames) ? ` · 내기 ${dayGames.length}건` : ''}</span>
           </div>
           <div class="date-net-row">
             ${netEntries.map(([nm, amt]) => {
