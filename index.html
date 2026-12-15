@@ -1025,7 +1025,7 @@
   </div>
 
   <div class="room-bar" id="roomBar">
-    <span style="font-size:13px;font-weight:800;white-space:nowrap;">🏠 방</span>
+    <span id="roomBarLabel" style="font-size:13px;font-weight:800;white-space:nowrap;">🏠 방</span>
     <select class="room-select" id="roomSelect" aria-label="방 선택"></select>
     <button class="room-btn primary" id="btnNewRoom">+ 새 방</button>
     <button class="room-btn" id="btnRenameRoom">이름</button>
@@ -1307,8 +1307,13 @@
     applying: false,
     gotInitial: false,
     cid: 'c' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36),
-    timers: {},
-    appliedAt: {},   // path -> 마지막으로 적용/전송한 at 값
+    timers: {},      // '방ID:path' -> setTimeout id
+    appliedAt: {},   // '방ID:path' -> 마지막으로 적용/전송한 at 값
+    lastSnap: null,  // 마지막으로 받은 rooms/<코드> 전체 스냅샷 (모임 전환 시 즉시 채우기용)
+    subRoomsAt: 0,   // 마지막으로 적용/전송한 subRooms at 값
+    subRoomsSeeded: false,
+    pendingSubRooms: false,
+    firstSnapDone: false,
     state: 'off'     // 'off' | 'connecting' | 'live' | 'error'
   };
   const SYNC_PATHS = ['members', 'rules', 'games', 'activeIds', 'teams'];
@@ -1341,6 +1346,8 @@
   };
 
   let rooms = (() => {
+    // 공유방(?room=)은 rooms/<코드>/subRooms 에서 모임 목록을 받아 오므로 '기본 방' 하나로 시작한다
+    if (SYNC.on) return [{ id: 'default', name: '기본 방' }];
     try {
       const r = JSON.parse(localStorage.getItem(K_ROOMS));
       return Array.isArray(r) && r.length ? r : [{ id: 'default', name: '기본 방' }];
@@ -1349,21 +1356,38 @@
     }
   })();
 
-  let curRoomId = (() => {
-    if (SYNC.on) return 'shared_' + SYNC.code; // 공유방은 이 기기 전용 캐시 키를 따로 쓴다
+  // 현재 고른 모임은 기기별로 기억한다. 공유방은 방 코드별 키를 따로 쓴다.
+  function curRoomStorageKey() {
+    return SYNC.on ? `${K_CUR_ROOM}__shared_${SYNC.code}` : K_CUR_ROOM;
+  }
+
+  function readStoredCurRoomId() {
     try {
-      const id = JSON.parse(localStorage.getItem(K_CUR_ROOM));
-      return rooms.some(r => r.id === id) ? id : rooms[0].id;
-    } catch {
-      return rooms[0].id;
-    }
+      const id = JSON.parse(localStorage.getItem(curRoomStorageKey()));
+      return typeof id === 'string' && id ? id : null;
+    } catch { return null; }
+  }
+
+  function saveCurRoomId(id) {
+    try { localStorage.setItem(curRoomStorageKey(), JSON.stringify(id)); } catch {}
+  }
+
+  let curRoomId = (() => {
+    const stored = readStoredCurRoomId();
+    // 공유방은 아직 subRooms 를 모르므로 저장된 값을 그대로 쓰고, 목록이 오면 검증해 바로잡는다
+    if (SYNC.on) return stored || 'default';
+    return rooms.some(r => r.id === stored) ? stored : rooms[0].id;
   })();
 
-  function scopedKey(key) {
-    if (ROOM_SCOPED.includes(key) && curRoomId !== 'default') {
-      return `${key}__${curRoomId}`;
-    }
+  function scopedKeyFor(key, roomId) {
+    if (!ROOM_SCOPED.includes(key)) return key;
+    if (SYNC.on) return `${key}__shared_${SYNC.code}__${roomId}`;
+    if (roomId !== 'default') return `${key}__${roomId}`;
     return key;
+  }
+
+  function scopedKey(key) {
+    return scopedKeyFor(key, curRoomId);
   }
 
   function readLS(key, fallback) {
@@ -1413,71 +1437,215 @@
     el.textContent = '마지막 업데이트 ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
   }
 
-  function queuePush(path) {
-    if (!SYNC.on || !path || SYNC.applying) return;
-    clearTimeout(SYNC.timers[path]);
-    SYNC.timers[path] = setTimeout(() => pushKey(path), 200);
+  /* ---------- 모임(방)별 저장 경로 ----------
+     'default' 모임은 예전 그대로 rooms/<코드> 루트에,
+     새로 만든 모임은 rooms/<코드>/subData/<모임ID>/ 아래에 저장한다. */
+  function roomDataPath(roomId, path) {
+    return roomId === 'default' ? path : `subData/${roomId}/${path}`;
   }
 
-  function pushKey(path) {
+  function appliedKey(roomId, path) {
+    return roomId + ':' + path;
+  }
+
+  function roomWord() { return SYNC.on ? '모임' : '방'; }
+
+  function queuePush(path) {
+    if (!SYNC.on || !path || SYNC.applying) return;
+    const key = appliedKey(curRoomId, path);
+    clearTimeout(SYNC.timers[key]);
+    const roomId = curRoomId;
+    SYNC.timers[key] = setTimeout(() => pushKey(path, roomId), 200);
+  }
+
+  // 모임을 바꾸기 직전에 밀려 있던 저장을 그 모임으로 마저 보낸다
+  function flushPendingPushes() {
+    Object.keys(SYNC.timers).forEach(key => {
+      const t = SYNC.timers[key];
+      if (!t) return;
+      clearTimeout(t);
+      SYNC.timers[key] = null;
+      const i = key.indexOf(':');
+      const roomId = key.slice(0, i);
+      const path = key.slice(i + 1);
+      if (roomId === curRoomId) pushKey(path, roomId);
+    });
+  }
+
+  // 사라진 모임으로 밀린 저장이 되살아나지 않게 버린다
+  function dropPendingPushes(roomId) {
+    Object.keys(SYNC.timers).forEach(key => {
+      if (key.indexOf(roomId + ':') !== 0) return;
+      clearTimeout(SYNC.timers[key]);
+      SYNC.timers[key] = null;
+    });
+  }
+
+  function pushKey(path, roomIdArg) {
     if (!SYNC.on || !SYNC.ready || !SYNC.ref) return;
-    clearTimeout(SYNC.timers[path]);
+    const roomId = roomIdArg || curRoomId;
+    const key = appliedKey(roomId, path);
+    clearTimeout(SYNC.timers[key]);
+    SYNC.timers[key] = null;
     const at = Date.now();
-    SYNC.appliedAt[path] = at;
+    SYNC.appliedAt[key] = at;
     const updates = {};
-    updates[path] = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
+    updates[roomDataPath(roomId, path)] = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
     updates.updatedAt = at;
     SYNC.ref.update(updates)
       .then(() => { stampSyncTime(); if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중'); })
       .catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
   }
 
-  function pushAll() {
+  function pushAll(roomIdArg) {
     if (!SYNC.on || !SYNC.ready || !SYNC.ref) return;
+    const roomId = roomIdArg || curRoomId;
     const at = Date.now();
     const updates = { updatedAt: at };
     SYNC_PATHS.forEach(p => {
-      updates[p] = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
-      SYNC.appliedAt[p] = at;
+      updates[roomDataPath(roomId, p)] = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
+      SYNC.appliedAt[appliedKey(roomId, p)] = at;
     });
     SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
   }
 
-  function applyRemote(snapVal) {
-    if (!snapVal || typeof snapVal !== 'object') return;
+  /* ---------- 모임 목록(subRooms) ---------- */
+  const ROOM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+  function normalizeRoomList(list) {
+    let defaultName = '기본 방';
+    if (Array.isArray(list)) {
+      const d = list.find(r => r && typeof r === 'object' && String(r.id) === 'default');
+      if (d && String(d.name == null ? '' : d.name).trim()) defaultName = String(d.name).trim();
+    }
+    const out = [{ id: 'default', name: defaultName }];
+    if (Array.isArray(list)) {
+      list.forEach(r => {
+        if (!r || typeof r !== 'object') return;
+        const id = String(r.id == null ? '' : r.id);
+        if (!id || id === 'default' || !ROOM_ID_RE.test(id) || out.some(x => x.id === id)) return;
+        const name = String(r.name == null ? '' : r.name).trim();
+        out.push({ id, name: name || '모임' });
+      });
+    }
+    return out;
+  }
+
+  function pushSubRooms() {
+    if (!SYNC.on) return;
+    if (!SYNC.ready || !SYNC.ref) { SYNC.pendingSubRooms = true; return; }
+    const at = Date.now();
+    SYNC.subRoomsAt = at;
+    SYNC.subRoomsSeeded = true;
+    const updates = {
+      subRooms: { v: JSON.stringify(rooms), cid: SYNC.cid, at },
+      updatedAt: at
+    };
+    SYNC.ref.update(updates)
+      .then(() => { stampSyncTime(); if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중'); })
+      .catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+  }
+
+  // 모임 목록 저장은 공유방이면 Firebase 로, 아니면 이 기기 저장으로
+  function saveRooms() {
+    if (SYNC.on) { pushSubRooms(); return; }
+    writeLS(K_ROOMS, rooms);
+  }
+
+  function deleteRoomRemote(roomId) {
+    if (!SYNC.on || !SYNC.ready || !SYNC.ref || roomId === 'default') return;
+    const at = Date.now();
+    const updates = { updatedAt: at };
+    updates['subData/' + roomId] = null;
+    SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
+  }
+
+  function applyRemoteSubRooms(cell) {
+    if (!cell || typeof cell !== 'object') {
+      // 아직 subRooms 가 없는 기존 공유방 → '기본 방' 하나로 깔끔히 시작한다
+      if (!SYNC.subRoomsSeeded) {
+        SYNC.subRoomsSeeded = true;
+        rooms = [{ id: 'default', name: '기본 방' }];
+        ensureCurrentRoomValid({ silent: true });
+        pushSubRooms();
+      }
+      return;
+    }
+    const at = Number(cell.at) || 0;
+    if (cell.cid === SYNC.cid) {
+      SYNC.subRoomsSeeded = true;
+      if (at > SYNC.subRoomsAt) SYNC.subRoomsAt = at;
+      return;
+    }
+    SYNC.subRoomsSeeded = true;
+    if (SYNC.subRoomsAt === at) return;
+    let list;
+    try { list = JSON.parse(cell.v); } catch (e) { return; }
+    SYNC.subRoomsAt = at;
+    rooms = normalizeRoomList(list);
+    ensureCurrentRoomValid({ silent: true });
+  }
+
+  /* ---------- 모임 데이터 적용 ---------- */
+  function assignRemoteValue(path, val) {
+    if (path === 'members' && Array.isArray(val) && val.length) {
+      members = val;
+      writeLS(K_MEMBERS, members);
+    } else if (path === 'rules' && val && typeof val === 'object') {
+      rules = { ...defaultRules, ...val };
+      writeLS(K_DEFAULTS, rules);
+    } else if (path === 'games' && Array.isArray(val)) {
+      games = val;
+      writeLS(K_GAMES, games);
+    } else if (path === 'activeIds' && Array.isArray(val)) {
+      activeIds = val.filter(id => members.some(m => m.id === id));
+      writeLS(K_ACTIVE, activeIds);
+    } else if (path === 'teams' && val && typeof val === 'object') {
+      teams = val;
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  function applyRoomData(roomId, dataObj, opts) {
+    if (!dataObj || typeof dataObj !== 'object') return false;
+    const force = !!(opts && opts.force);
     let applied = false;
     SYNC.applying = true;
     try {
       SYNC_PATHS.forEach(path => {
-        const cell = snapVal[path];
-        if (!cell || typeof cell !== 'object' || cell.cid === SYNC.cid) return;
+        const cell = dataObj[path];
+        if (!cell || typeof cell !== 'object') return;
         const at = Number(cell.at) || 0;
-        if (SYNC.appliedAt[path] === at) return;
+        const key = appliedKey(roomId, path);
+        if (force) {
+          // 모임을 바꿔 들어올 때는 이 기기에서 방금 올린 값이라도 그 모임의 최신 값으로 다시 채운다
+          if (SYNC.appliedAt[key] && SYNC.appliedAt[key] > at) return;
+        } else {
+          if (cell.cid === SYNC.cid) return;
+          if (SYNC.appliedAt[key] === at) return;
+        }
         let val;
         try { val = JSON.parse(cell.v); } catch (e) { return; }
-        if (path === 'members' && Array.isArray(val) && val.length) {
-          members = val;
-          writeLS(K_MEMBERS, members);
-        } else if (path === 'rules' && val && typeof val === 'object') {
-          rules = { ...defaultRules, ...val };
-          writeLS(K_DEFAULTS, rules);
-        } else if (path === 'games' && Array.isArray(val)) {
-          games = val;
-          writeLS(K_GAMES, games);
-        } else if (path === 'activeIds' && Array.isArray(val)) {
-          activeIds = val.filter(id => members.some(m => m.id === id));
-          writeLS(K_ACTIVE, activeIds);
-        } else if (path === 'teams' && val && typeof val === 'object') {
-          teams = val;
-        } else {
-          return;
-        }
-        SYNC.appliedAt[path] = at;
+        if (!assignRemoteValue(path, val)) return;
+        SYNC.appliedAt[key] = at;
         applied = true;
       });
     } finally {
       SYNC.applying = false;
     }
+    return applied;
+  }
+
+  function applyRemote(snapVal) {
+    if (!snapVal || typeof snapVal !== 'object') return;
+    SYNC.lastSnap = snapVal;
+    applyRemoteSubRooms(snapVal.subRooms);
+    const dataObj = curRoomId === 'default' ? snapVal : (snapVal.subData && snapVal.subData[curRoomId]);
+    const first = !SYNC.firstSnapDone;
+    SYNC.firstSnapDone = true;
+    const applied = applyRoomData(curRoomId, dataObj, { force: first });
     if (applied) {
       if (editingGameId && !games.some(g => g.id === editingGameId)) {
         editingGameId = null;
@@ -1529,11 +1697,13 @@
         SYNC.ready = true;
         SYNC.ref.on('value', snap => {
           const v = snap.val();
+          if (SYNC.pendingSubRooms) { SYNC.pendingSubRooms = false; pushSubRooms(); }
           if (!v) {
             // 아직 아무도 안 들어간 빈 방 코드 → 이 기기 상태로 방을 열어 준다
             if (!SYNC.gotInitial) {
               SYNC.gotInitial = true;
               pushAll();
+              pushSubRooms();
             }
             if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
             return;
@@ -1608,6 +1778,8 @@
             const payload = {
               meta: { name: curName, createdAt: at, createdFrom: 'bowling-pot-web' },
               updatedAt: at,
+              // 모임 목록: 기존 공유방과 똑같이 '기본 방' 하나에서 시작한다
+              subRooms: { v: JSON.stringify([{ id: 'default', name: '기본 방' }]), cid: 'init', at },
               members: { v: JSON.stringify(carryMembers ? members : JSON.parse(JSON.stringify(defaultMembers))), cid: 'init', at },
               rules: { v: JSON.stringify(carryMembers ? rules : { ...defaultRules }), cid: 'init', at },
               activeIds: { v: JSON.stringify(carryMembers ? activeIds : defaultMembers.map(m => m.id)), cid: 'init', at },
@@ -1655,11 +1827,51 @@
 
   loadRoomState();
 
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
   function renderRoomBar() {
     const sel = $('roomSelect');
     if (!sel) return;
-    sel.innerHTML = rooms.map(r => `<option value="${r.id}" ${r.id === curRoomId ? 'selected' : ''}>${r.name}</option>`).join('');
-    $('btnDelRoom').classList.toggle('hidden', rooms.length <= 1);
+    if (!SYNC.on && !rooms.some(r => r.id === curRoomId)) curRoomId = rooms[0].id;
+    sel.innerHTML = rooms.map(r => `<option value="${escHtml(r.id)}" ${r.id === curRoomId ? 'selected' : ''}>${escHtml(r.name)}</option>`).join('');
+    $('btnDelRoom').classList.toggle('hidden', rooms.length <= 1 || (SYNC.on && curRoomId === 'default'));
+    // 공유방 안에서는 이미 실시간으로 함께 쓰고 있으니 '공유방 만들기' 버튼만 숨긴다
+    if ($('btnShareRoom')) $('btnShareRoom').classList.toggle('hidden', SYNC.on);
+    const lb = $('roomBarLabel');
+    if (lb) lb.textContent = SYNC.on ? '🎳 모임' : '🏠 방';
+  }
+
+  // 모임 전환: 떠나는 모임의 밀린 저장을 보낸 뒤, 들어가는 모임 데이터를 채운다
+  function switchRoom(id, opts) {
+    if (!rooms.some(r => r.id === id)) {
+      id = rooms.some(r => r.id === 'default') ? 'default' : rooms[0].id;
+      if (!opts) opts = { silent: true };
+    }
+    if (id === curRoomId) { renderRoomBar(); return; }
+    flushPendingPushes();
+    curRoomId = id;
+    saveCurRoomId(curRoomId);
+    loadRoomState();
+    if (SYNC.on && SYNC.lastSnap) {
+      const dataObj = curRoomId === 'default' ? SYNC.lastSnap : (SYNC.lastSnap.subData && SYNC.lastSnap.subData[curRoomId]);
+      applyRoomData(curRoomId, dataObj, { force: true });
+    }
+    renderRoomBar();
+    renderAll();
+    if (!(opts && opts.silent)) {
+      const r = rooms.find(x => x.id === curRoomId);
+      if (r) showToast(`'${r.name}' ${roomWord()}으로 바꿨어요.`);
+    }
+  }
+
+  // 다른 사람이 보던 모임을 지웠거나 이 기기에 없던 모임이면 안전한 모임으로 옮긴다
+  function ensureCurrentRoomValid(opts) {
+    if (rooms.some(r => r.id === curRoomId)) { renderRoomBar(); return; }
+    dropPendingPushes(curRoomId);
+    const fallback = rooms.some(r => r.id === 'default') ? 'default' : rooms[0].id;
+    switchRoom(fallback, { silent: true });
   }
 
   const $ = id => document.getElementById(id);
@@ -2880,7 +3092,7 @@
     }
     const all = [];
     rooms.forEach(rm => {
-      const key = rm.id === 'default' ? K_GAMES : `${K_GAMES}__${rm.id}`;
+      const key = scopedKeyFor(K_GAMES, rm.id);
       let arr = [];
       try {
         const raw = JSON.parse(localStorage.getItem(key));
@@ -3321,18 +3533,12 @@
   $('btnBottomCopy').addEventListener('click', copyKakao);
 
   $('roomSelect').addEventListener('change', (e) => {
-    curRoomId = e.target.value;
-    writeLS(K_CUR_ROOM, curRoomId);
-    loadRoomState();
-    renderRoomBar();
-    renderAll();
-    const r = rooms.find(x => x.id === curRoomId);
-    if (r) showToast(`'${r.name}' 방으로 바꿨어요.`);
+    switchRoom(e.target.value);
   });
 
   $('btnNewRoom').addEventListener('click', () => {
     roomModalMode = 'create';
-    $('roomModalTitle').textContent = '새 방 만들기';
+    $('roomModalTitle').textContent = SYNC.on ? '새 모임 만들기' : '새 방 만들기';
     $('roomModalOk').textContent = '만들기';
     $('roomNameInput').value = `모임 ${rooms.length + 1}`;
     $('roomCopyWrap').classList.remove('hidden');
@@ -3343,7 +3549,7 @@
   $('btnRenameRoom').addEventListener('click', () => {
     const r = rooms.find(x => x.id === curRoomId);
     roomModalMode = 'rename';
-    $('roomModalTitle').textContent = '방 이름 바꾸기';
+    $('roomModalTitle').textContent = SYNC.on ? '모임 이름 바꾸기' : '방 이름 바꾸기';
     $('roomModalOk').textContent = '저장';
     $('roomNameInput').value = r ? r.name : '';
     $('roomCopyWrap').classList.add('hidden');
@@ -3353,22 +3559,25 @@
 
   $('btnDelRoom').addEventListener('click', () => {
     if (rooms.length <= 1) return;
+    if (SYNC.on && curRoomId === 'default') {
+      showToast('기본 방은 삭제할 수 없어요. 예전 기록이 있는 자리예요.');
+      return;
+    }
     const r = rooms.find(x => x.id === curRoomId);
-    $('modalTitle').textContent = `'${r ? r.name : '이 방'}' 삭제`;
-    $('modalDesc').textContent = '이 방의 멤버·판 기록이 모두 삭제됩니다. 다른 방 기록은 그대로 남아요.';
+    $('modalTitle').textContent = `'${r ? r.name : '이 ' + roomWord()}' 삭제`;
+    $('modalDesc').textContent = SYNC.on
+      ? '이 모임의 멤버·판 기록이 함께 사라지고, 공유방에 들어온 다른 사람 화면에서도 빠집니다. 다른 모임 기록은 그대로 남아요.'
+      : '이 방의 멤버·판 기록이 모두 삭제됩니다. 다른 방 기록은 그대로 남아요.';
     pendingModalAction = () => {
       const delId = curRoomId;
-      if (delId !== 'default') {
-        ROOM_SCOPED.forEach(k => { try { localStorage.removeItem(`${k}__${delId}`); } catch {} });
-      }
+      flushPendingPushes();  // 지우는 모임으로 밀린 저장이 남지 않게 먼저 마무리
+      ROOM_SCOPED.forEach(k => { try { localStorage.removeItem(scopedKeyFor(k, delId)); } catch {} });
       rooms = rooms.filter(x => x.id !== delId);
-      writeLS(K_ROOMS, rooms);
-      curRoomId = rooms[0].id;
-      writeLS(K_CUR_ROOM, curRoomId);
-      loadRoomState();
-      renderRoomBar();
-      renderAll();
-      showToast('방을 삭제했어요.');
+      saveRooms();
+      deleteRoomRemote(delId);
+      const fallback = rooms.some(x => x.id === 'default') ? 'default' : rooms[0].id;
+      switchRoom(fallback, { silent: true });
+      showToast(`${roomWord()}을 삭제했어요.`);
     };
     $('confirmModal').classList.add('open');
   });
@@ -3376,33 +3585,35 @@
   $('roomModalCancel').addEventListener('click', () => $('roomModal').classList.remove('open'));
   $('roomModalOk').addEventListener('click', () => {
     const name = $('roomNameInput').value.trim();
-    if (!name) { showToast('방 이름을 입력해 주세요.'); return; }
+    if (!name) { showToast('이름을 입력해 주세요.'); return; }
     if (roomModalMode === 'rename') {
       const r = rooms.find(x => x.id === curRoomId);
       if (r) r.name = name;
-      writeLS(K_ROOMS, rooms);
+      saveRooms();
       renderRoomBar();
       $('roomModal').classList.remove('open');
-      showToast('방 이름을 바꿨어요.');
+      showToast(`${roomWord()} 이름을 바꿨어요.`);
     } else {
       const newId = 'r_' + Date.now();
       const copyPrev = $('roomCopyMembers').checked;
       const prevMembers = copyPrev ? JSON.parse(JSON.stringify(members)) : JSON.parse(JSON.stringify(defaultMembers));
       const prevRules = copyPrev ? { ...rules } : { ...defaultRules };
       const prevActive = copyPrev ? [...activeIds] : prevMembers.map(m => m.id);
+      flushPendingPushes();  // 이전 모임에 밀린 저장을 먼저 보낸다
       rooms.push({ id: newId, name });
-      writeLS(K_ROOMS, rooms);
+      saveRooms();
       curRoomId = newId;
-      writeLS(K_CUR_ROOM, curRoomId);
+      saveCurRoomId(curRoomId);
       writeLS(K_MEMBERS, prevMembers);
       writeLS(K_DEFAULTS, prevRules);
       writeLS(K_ACTIVE, prevActive);
       writeLS(K_GAMES, []);
       loadRoomState();
+      if (SYNC.on) pushAll();  // 팀 지정(teams)까지 빈 상태로 새 모임 자리를 만든다
       renderRoomBar();
       renderAll();
       $('roomModal').classList.remove('open');
-      showToast(`'${name}' 방을 만들었어요!`);
+      showToast(`'${name}' ${roomWord()}을 만들었어요!`);
     }
   });
 
@@ -3432,16 +3643,13 @@
   renderAll();
 
   if (SYNC.on) {
-    // 공유방 모드: 로컬 방 관리 바는 숨기고 실시간 배지를 보여 준다
-    if ($('roomBar')) $('roomBar').classList.add('hidden');
+    // 공유방 모드: 모임 바는 그대로 쓰고(공유방 만들기 버튼만 숨김) 실시간 배지를 보여 준다
     if ($('syncBar')) $('syncBar').classList.remove('hidden');
     setSyncState('connecting', '실시간 동기화 연결 중…');
     connectSync();
     // 탭을 닫기 직전에 밀린 저장을 마저 보낸다
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') {
-        Object.keys(SYNC.timers).forEach(p => { if (SYNC.timers[p]) { clearTimeout(SYNC.timers[p]); SYNC.timers[p] = null; pushKey(p); } });
-      }
+      if (document.visibilityState === 'hidden') flushPendingPushes();
     });
   }
 })();
