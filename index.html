@@ -3518,7 +3518,7 @@
     }
     lines.push('', '📌 판별 기록');
     games.forEach((g, idx) => {
-      lines.push(gameKakaoLine(g, `${idx + 1}판`));
+      lines.push(...kakaoGameBlock(g, `${idx + 1}판`));
     });
     return lines.join('\n');
   }
@@ -3558,44 +3558,63 @@
       });
     }
     lines.push('', '📌 판별 기록');
-    srcGames.forEach(g => {
-      lines.push(gameKakaoLine(g, `[${g._roomName}] ${g._roomIdx}판`));
+    roomOrder.forEach((id, i) => {
+      const roomGames = srcGames.filter(g => g._roomId === id)
+        .sort((a, b) => a._roomIdx - b._roomIdx);
+      if (i > 0) lines.push('');
+      lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomGames.length}판)`);
+      roomGames.forEach(g => {
+        lines.push(...kakaoGameBlock(g, `${g._roomIdx}판`));
+      });
     });
     return lines.join('\n');
   }
 
-  // 판 한 줄 요약. title 에는 '3판' 또는 '[목요방] 2판'이 들어간다
-  function gameKakaoLine(g, title) {
-    if (g.playMode === 'team_drink') {
+  // ── 카톡 '📌 판별 기록' ─────────────────────────────────────────
+  // 모바일 카톡 말풍선 폭에서 글자 벽처럼 뭉치지 않도록
+  //  · 팀바리/팀음료: 팀마다 한 줄, 2팀이면 '승/패', 3팀·동점이면 '1위/2위'
+  //  · 개인전/개인 음료빵: 순서가 곧 순위라 'N위'와 괄호를 빼고 한 줄로
+  const KAKAO_MODE_TAG = { team: '팀바리', team_drink: '팀음료', drink: '음료' };
+
+  // 판 하나를 1~3줄 블록으로. label 에는 '3판' 같은 판 번호가 들어간다
+  function kakaoGameBlock(g, label) {
+    const tag = KAKAO_MODE_TAG[g.playMode] ? ` (${KAKAO_MODE_TAG[g.playMode]})` : '';
+    const out = [`• ${label}${tag}`];
+    if (g.playMode === 'team' || g.playMode === 'team_drink') {
       const tmMap = {};
       g.results.forEach(r => {
         const t = r.team || 'A';
-        if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
+        if (!tmMap[t]) tmMap[t] = { team: t, score: 0, members: [] };
         tmMap[t].score += r.score;
-        tmMap[t].names.push(r.drinks > 0 ? `${r.name}(☕️${r.drinks}잔)` : r.name);
+        tmMap[t].members.push(r);
       });
-      const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
-        .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
-      return `${title} [팀 음료빵]: ${tSummary}`;
-    }
-    if (g.playMode === 'drink') {
-      const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score}${r.drinks > 0 ? ', ☕️' + r.drinks + '잔' : ''})`).join(' / ');
-      return `${title} [음료빵]: ${top}`;
-    }
-    if (g.playMode === 'team') {
-      const tmMap = {};
-      g.results.forEach(r => {
-        const t = r.team || 'A';
-        if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
-        tmMap[t].score += r.score;
-        tmMap[t].names.push(r.name);
+      const tList = Object.values(tmMap).sort((a, b) => b.score - a.score || a.team.localeCompare(b.team));
+      const ranks = [];
+      tList.forEach((t, i) => {
+        ranks.push(i > 0 && t.score === tList[i - 1].score ? ranks[i - 1] : i + 1);
       });
-      const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
-        .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
-      return `${title} [팀바리]: ${tSummary}`;
+      const rankCount = {};
+      ranks.forEach(r => { rankCount[r] = (rankCount[r] || 0) + 1; });
+      const useWinLose = tList.length === 2 && tList[0].score !== tList[1].score;
+      tList.forEach((t, i) => {
+        const mark = useWinLose
+          ? (i === 0 ? '승' : '패')
+          : `${rankCount[ranks[i]] > 1 ? '공동 ' : ''}${ranks[i]}위`;
+        const names = t.members
+          .map(r => (g.playMode === 'team_drink' && r.drinks > 0) ? `${r.name}☕${r.drinks}` : r.name)
+          .join('·');
+        out.push(`  ${mark} ${t.team}팀 ${t.score} (${names})`);
+      });
+      return out;
     }
-    const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score})`).join(' / ');
-    return `${title}: ${top}`;
+    // 개인전·개인 음료빵: 위에서부터 순서가 곧 순위
+    const sorted = [...g.results].sort((a, b) => (a.rank - b.rank) || (b.score - a.score));
+    const parts = sorted.map(r => {
+      const cup = (g.playMode === 'drink' && r.drinks > 0) ? `(☕${r.drinks})` : '';
+      return `${r.name}${cup} ${r.score}`;
+    });
+    out[0] += `: ${parts.join(' · ')}`;
+    return out;
   }
 
   function copyKakao() {
