@@ -3748,11 +3748,15 @@
       roomCount.set(g._roomId, roomCount.get(g._roomId) + 1);
     });
     const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${formatDateKo(todayStr)} · 총 ${countGameGroups(srcGames)}판${srcGames.length !== countGameGroups(srcGames) ? ` · 내기 ${srcGames.length}건` : ''} (${roomWord()} ${roomCount.size}곳)`];
+    // 같은 판이 두 모임에 나뉘어 기록된 경우, 모임별 '판'을 그대로 적으면 합계가 안 맞아 보이므로
+    // 이럴 때는 모임별로 '내기 N건'을 적는다(모임별 합계 = 전체 내기 건수)
+    const dayMerged = srcGames.length !== countGameGroups(srcGames);
     if (roomCount.size > 1) {
       lines.push('🏠 ' + roomOrder.map(id => {
         const rg = srcGames.filter(g => g._roomId === id);
         const gc = countGameGroups(rg);
-        return `${(rooms.find(r => r.id === id) || {}).name || '모임'} ${gc}판${rg.length !== gc ? `(내기 ${rg.length}건)` : ''}`;
+        const nm = (rooms.find(r => r.id === id) || {}).name || '모임';
+        return dayMerged ? `${nm} 내기 ${rg.length}건` : `${nm} ${gc}판${rg.length !== gc ? `(내기 ${rg.length}건)` : ''}`;
       }).join(' · '));
     }
     lines.push('', '📊 통합 결과');
@@ -3779,7 +3783,11 @@
         .sort((a, b) => a._roomIdx - b._roomIdx);
       if (i > 0) lines.push('');
       const roomGroupCount = countGameGroups(roomGames);
-      lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomGroupCount}판${roomGames.length !== roomGroupCount ? ` · 내기 ${roomGames.length}건` : ''})`);
+      // 전체에 같은 판 합산이 있으면 모임별로는 '내기 N건'으로 적어 합계가 맞게 한다
+      const roomLabel = dayMerged
+        ? `내기 ${roomGames.length}건`
+        : `${roomGroupCount}판${roomGames.length !== roomGroupCount ? ` · 내기 ${roomGames.length}건` : ''}`;
+      lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomLabel})`);
       roomGames.forEach(g => {
         lines.push(...kakaoGameBlock(g, `${g._roomIdx}판`));
       });
