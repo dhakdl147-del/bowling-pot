@@ -1158,6 +1158,11 @@
           <h2 class="card-title">💸 누적 정산</h2>
           <button class="btn-ghost" id="btnCopyKakao">카톡용 문구</button>
         </div>
+        <div class="scope-toggle" role="group" aria-label="정산 범위" id="settleScopeToggle" style="margin-bottom:8px;">
+          <button class="scope-btn active" type="button" data-settle-scope="room">이 모임만</button>
+          <button class="scope-btn" type="button" data-settle-scope="today">전체 모임(오늘)</button>
+        </div>
+        <div id="settleScopeNote" style="font-size:12px;color:var(--ink-muted);margin:0 0 10px;line-height:1.5;"></div>
         <div id="cumulativeList"></div>
 
         <div style="margin-top:14px;">
@@ -1191,10 +1196,7 @@
             <button class="scope-btn" data-scope="all">전체 방</button>
           </div>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-          <div style="font-size:12px;color:var(--ink-muted);flex:1 1 190px;" id="playerPnlHint">이름을 누르면 아래 날짜별 기록에서 그 사람 내역만 모아 볼 수 있어요.</div>
-          <button class="btn-ghost" id="btnCopyUnified" type="button" style="white-space:nowrap;">📋 통합 정산 복사</button>
-        </div>
+        <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;" id="playerPnlHint">이름을 누르면 아래 날짜별 기록에서 그 사람 내역만 모아 볼 수 있어요.</div>
         <div id="playerLifetimeList"></div>
       </section>
 
@@ -1263,17 +1265,6 @@
     <div class="modal-actions">
       <button class="btn-secondary" id="shareModalCancel">취소</button>
       <button class="btn-primary" id="shareModalOk">공유방 만들기</button>
-    </div>
-  </div>
-</div>
-
-<div class="modal-backdrop" id="copyModal">
-  <div class="modal">
-    <h3>📋 복사할 문구</h3>
-    <p style="margin:0 0 8px;">길게 눌러 전체 선택 후 복사해 주세요.</p>
-    <textarea id="copyModalText" readonly rows="10" style="width:100%;background:var(--surface-2);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;font-family:inherit;line-height:1.5;resize:vertical;"></textarea>
-    <div class="modal-actions" style="margin-top:12px;">
-      <button class="btn-secondary" id="copyModalClose" type="button">닫기</button>
     </div>
   </div>
 </div>
@@ -1681,8 +1672,10 @@
       }
       renderAll();
       stampSyncTime();
-    } else if (otherRoomsChanged && historyScope === 'all') {
-      renderHistoryPane();
+    } else if (otherRoomsChanged && (historyScope === 'all' || settleScope === 'today')) {
+      if (historyScope === 'all') renderHistoryPane();
+      // 오늘 전체 모임 통합 정산도 다른 기기가 기록한 오늘 판을 바로 반영한다
+      if (settleScope === 'today') renderSettlement();
       stampSyncTime();
     }
     if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
@@ -2799,18 +2792,20 @@
     renderTieBreakerBox(sel);
   }
 
-  function calcTotals() {
+  // srcGames: 집계할 판 목록(기본은 지금 모임). keyBy='name'이면 모임이 달라도 같은 이름을 한 사람으로 합산한다.
+  function calcTotals(srcGames = games, keyBy = 'id') {
     const totals = {};
     let totalPot = 0;
-    games.forEach(g => {
-      g.results.forEach(r => {
-        if (!totals[r.id]) totals[r.id] = { id: r.id, name: r.name, net: 0, drinks: 0, wins: 0, games: 0, rawSum: 0, scoreSum: 0 };
-        totals[r.id].net += (Number(r.delta) || 0);
-        totals[r.id].drinks += (Number(r.drinks) || 0);
-        totals[r.id].games += 1;
-        totals[r.id].rawSum += (r.rawScore ?? r.score);
-        totals[r.id].scoreSum += r.score;
-        if (r.rank === 1) totals[r.id].wins += 1;
+    (srcGames || []).forEach(g => {
+      (g.results || []).forEach(r => {
+        const key = keyBy === 'name' ? r.name : r.id;
+        if (!totals[key]) totals[key] = { id: r.id, name: r.name, net: 0, drinks: 0, wins: 0, games: 0, rawSum: 0, scoreSum: 0 };
+        totals[key].net += (Number(r.delta) || 0);
+        totals[key].drinks += (Number(r.drinks) || 0);
+        totals[key].games += 1;
+        totals[key].rawSum += (r.rawScore ?? r.score);
+        totals[key].scoreSum += r.score;
+        if (r.rank === 1) totals[key].wins += 1;
         if (r.delta > 0) totalPot += r.delta;
       });
     });
@@ -2818,9 +2813,14 @@
       const avgRaw = x.games > 0 ? Math.round((x.rawSum / x.games) * 10) / 10 : 0;
       const avgTotal = x.games > 0 ? Math.round((x.scoreSum / x.games) * 10) / 10 : 0;
       return { ...x, avgRaw, avgTotal };
-    }).sort((a, b) => b.net - a.net);
+    }).sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'ko'));
 
-    // Greedy min-transfer matching
+    const transfers = buildMinTransfers(list);
+    return { list, transfers, totalPot };
+  }
+
+  // Greedy min-transfer matching: 송금 횟수를 가장 적게 만드는 조합
+  function buildMinTransfers(list) {
     const debtors = list.filter(x => x.net < 0).map(x => ({ name: x.name, amt: -x.net })).sort((a, b) => b.amt - a.amt);
     const creditors = list.filter(x => x.net > 0).map(x => ({ name: x.name, amt: x.net })).sort((a, b) => b.amt - a.amt);
     const transfers = [];
@@ -2835,18 +2835,26 @@
       if (debtors[i].amt < 1) i++;
       if (creditors[j].amt < 1) j++;
     }
-    return { list, transfers, totalPot };
+    return transfers;
   }
 
   function renderSettlement() {
-    const { list, transfers, totalPot } = calcTotals();
+    const isToday = settleScope === 'today';
+    const srcGames = isToday ? todayAllGames() : games;
+    const roomTotals = calcTotals(games);
+    const { list, transfers } = isToday ? calcTotals(srcGames, 'name') : roomTotals;
+    const todayStr = localTodayStr();
+    renderSettleScopeControls(isToday, srcGames, todayStr);
+
     $('statGames').textContent = games.length + '판';
-    $('statPot').textContent = fmtWon(totalPot);
-    $('historyCount').textContent = games.length;
+    $('statPot').textContent = fmtWon(roomTotals.totalPot);
+    $('historyCount').textContent = srcGames.length;
 
     const cum = $('cumulativeList');
     if (list.length === 0) {
-      cum.innerHTML = `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;">아직 기록된 판이 없어요. 왼쪽에서 점수를 입력해 주세요!</div>`;
+      cum.innerHTML = isToday
+        ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘 ${formatDateKo(todayStr)}에 기록된 판이 없어요.<br>다른 모임에서 오늘 친 판도 여기에 함께 모여요.</div>`
+        : `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;">아직 기록된 판이 없어요. 왼쪽에서 점수를 입력해 주세요!</div>`;
     } else {
       cum.innerHTML = list.map(x => {
         const avgLabel = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw} (핸디포함 ${x.avgTotal})` : `에버 ${x.avgRaw}`;
@@ -2878,18 +2886,22 @@
 
     const txt = buildKakaoSummary();
     if ($('kakaoText')) $('kakaoText').value = txt || '';
-    if (games.length > 0 && $('kakaoBoxWrap')) {
+    if (srcGames.length > 0 && $('kakaoBoxWrap')) {
       $('kakaoBoxWrap').classList.remove('hidden');
     } else if ($('kakaoBoxWrap')) {
       $('kakaoBoxWrap').classList.add('hidden');
     }
 
     const hist = $('gameHistory');
-    if (games.length === 0) {
-      hist.innerHTML = `<div style="color:var(--ink-muted);font-size:13px;">기록이 쌓이면 여기에 표시됩니다.</div>`;
+    if (srcGames.length === 0) {
+      hist.innerHTML = isToday
+        ? `<div style="color:var(--ink-muted);font-size:13px;">오늘 기록된 판이 없어요.</div>`
+        : `<div style="color:var(--ink-muted);font-size:13px;">기록이 쌓이면 여기에 표시됩니다.</div>`;
     } else {
-      hist.innerHTML = [...games].reverse().map((g, idx) => {
-        const gameNo = games.length - idx;
+      hist.innerHTML = [...srcGames].reverse().map((g, idx) => {
+        const gameNo = isToday ? `${g._roomName} ${g._roomIdx}판` : `${srcGames.length - idx}판`;
+        // 오늘 통합 보기에서는 다른 모임의 판을 여기서 바로 고치지 않고, 그 모임으로 옮겨서 고친다
+        const canEdit = !isToday || g._roomId === curRoomId;
         const isDrinkGame = g.playMode === 'drink' || g.playMode === 'team_drink';
         const isTeamGame = g.playMode === 'team' || g.playMode === 'team_drink';
         const totalDrinks = isDrinkGame ? g.results.reduce((s, r) => s + (Number(r.drinks) || 0), 0) : 0;
@@ -2902,12 +2914,14 @@
           <div class="game-card">
             <div class="game-head">
               <div>
-                <span class="game-title">${gameNo}판</span>
+                <span class="game-title">${gameNo}</span>
                 <span class="game-meta">${metaTxt}</span>
               </div>
               <div style="display:flex;gap:5px;">
-                <button class="btn-ghost" style="padding:4px 8px;font-size:12px;" data-edit-game="${g.id}">수정</button>
-                <button class="btn-ghost" style="padding:4px 8px;font-size:12px;" data-del-game="${g.id}">삭제</button>
+                ${canEdit
+                  ? `<button class="btn-ghost" style="padding:4px 8px;font-size:12px;" data-edit-game="${g.id}">수정</button>
+                     <button class="btn-ghost" style="padding:4px 8px;font-size:12px;" data-del-game="${g.id}">삭제</button>`
+                  : `<button class="btn-ghost" style="padding:4px 8px;font-size:12px;" data-go-room="${g._roomId}">모임 열기</button>`}
               </div>
             </div>
             <div class="game-rows">
@@ -2975,6 +2989,11 @@
           renderAll();
           showToast('해당 판 기록을 지웠어요.');
         });
+      });
+
+      // 오늘 통합 보기에서 다른 모임 판을 고치려면 그 모임으로 이동한다
+      hist.querySelectorAll('[data-go-room]').forEach(btn => {
+        btn.addEventListener('click', () => switchRoom(btn.dataset.goRoom));
       });
     }
   }
@@ -3051,8 +3070,9 @@
   }
 
   function buildKakaoSummary() {
+    if (settleScope === 'today') return buildTodayAllKakao();
     if (games.length === 0) return null;
-    const { list, transfers } = calcTotals();
+    const { list, transfers } = calcTotals(games);
     const lines = [`🎳 볼링 ${variName(rules.bet)} 정산 (총 ${games.length}판)`, ''];
     lines.push('📊 누적 결과');
     list.forEach(x => {
@@ -3069,43 +3089,90 @@
     }
     lines.push('', '📌 판별 기록');
     games.forEach((g, idx) => {
-      if (g.playMode === 'team_drink') {
-        const tmMap = {};
-        g.results.forEach(r => {
-          const t = r.team || 'A';
-          if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
-          tmMap[t].score += r.score;
-          tmMap[t].names.push(r.drinks > 0 ? `${r.name}(☕️${r.drinks}잔)` : r.name);
-        });
-        const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
-          .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
-        lines.push(`${idx + 1}판 [팀 음료빵]: ${tSummary}`);
-      } else if (g.playMode === 'drink') {
-        const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score}${r.drinks > 0 ? ', ☕️' + r.drinks + '잔' : ''})`).join(' / ');
-        lines.push(`${idx + 1}판 [음료빵]: ${top}`);
-      } else if (g.playMode === 'team') {
-        const tmMap = {};
-        g.results.forEach(r => {
-          const t = r.team || 'A';
-          if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
-          tmMap[t].score += r.score;
-          tmMap[t].names.push(r.name);
-        });
-        const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
-          .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
-        lines.push(`${idx + 1}판 [팀바리]: ${tSummary}`);
-      } else {
-        const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score})`).join(' / ');
-        lines.push(`${idx + 1}판: ${top}`);
-      }
+      lines.push(gameKakaoLine(g, `${idx + 1}판`));
     });
     return lines.join('\n');
+  }
+
+  // 오늘 날짜로 모든 모임에서 친 판만 모아 한 번에 정산하는 카톡 문구
+  function buildTodayAllKakao() {
+    const srcGames = todayAllGames();
+    if (srcGames.length === 0) return null;
+    const { list, transfers } = calcTotals(srcGames, 'name');
+    const todayStr = localTodayStr();
+    const roomOrder = [];
+    const roomCount = new Map();
+    srcGames.forEach(g => {
+      if (!roomCount.has(g._roomId)) { roomCount.set(g._roomId, 0); roomOrder.push(g._roomId); }
+      roomCount.set(g._roomId, roomCount.get(g._roomId) + 1);
+    });
+    const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${formatDateKo(todayStr)} · 총 ${srcGames.length}판 (${roomWord()} ${roomCount.size}곳)`];
+    if (roomCount.size > 1) {
+      lines.push('🏠 ' + roomOrder.map(id => `${(rooms.find(r => r.id === id) || {}).name || '모임'} ${roomCount.get(id)}판`).join(' · '));
+    }
+    lines.push('', '📊 통합 결과');
+    list.forEach((x, i) => {
+      const avgTxt = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw}/핸디 ${x.avgTotal}` : `에버 ${x.avgRaw}`;
+      const drinkTxt = x.drinks > 0 ? `, ☕️ ${x.drinks}잔` : '';
+      const amtTxt = x.net === 0 ? '0원' : fmtDelta(x.net);
+      lines.push(`${i + 1}. ${x.name}: ${amtTxt} (${x.games}판, ${avgTxt}, 1등 ${x.wins}회${drinkTxt})`);
+    });
+    const plus = list.reduce((s, p) => s + Math.max(p.net, 0), 0);
+    const minus = list.reduce((s, p) => s + Math.min(p.net, 0), 0);
+    if (plus > 0 || minus < 0) {
+      lines.push(`💰 받을 돈 +${plus.toLocaleString('ko-KR')}원 / 낼 돈 ${Math.abs(minus).toLocaleString('ko-KR')}원`);
+    }
+    if (transfers.length > 0) {
+      lines.push('', '💸 송금 안내');
+      transfers.forEach(t => {
+        lines.push(`- ${t.from} → ${t.to} : ${t.amt.toLocaleString('ko-KR')}원`);
+      });
+    }
+    lines.push('', '📌 판별 기록');
+    srcGames.forEach(g => {
+      lines.push(gameKakaoLine(g, `[${g._roomName}] ${g._roomIdx}판`));
+    });
+    return lines.join('\n');
+  }
+
+  // 판 한 줄 요약. title 에는 '3판' 또는 '[목요방] 2판'이 들어간다
+  function gameKakaoLine(g, title) {
+    if (g.playMode === 'team_drink') {
+      const tmMap = {};
+      g.results.forEach(r => {
+        const t = r.team || 'A';
+        if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
+        tmMap[t].score += r.score;
+        tmMap[t].names.push(r.drinks > 0 ? `${r.name}(☕️${r.drinks}잔)` : r.name);
+      });
+      const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
+        .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
+      return `${title} [팀 음료빵]: ${tSummary}`;
+    }
+    if (g.playMode === 'drink') {
+      const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score}${r.drinks > 0 ? ', ☕️' + r.drinks + '잔' : ''})`).join(' / ');
+      return `${title} [음료빵]: ${top}`;
+    }
+    if (g.playMode === 'team') {
+      const tmMap = {};
+      g.results.forEach(r => {
+        const t = r.team || 'A';
+        if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
+        tmMap[t].score += r.score;
+        tmMap[t].names.push(r.name);
+      });
+      const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
+        .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
+      return `${title} [팀바리]: ${tSummary}`;
+    }
+    const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score})`).join(' / ');
+    return `${title}: ${top}`;
   }
 
   function copyKakao() {
     const txt = buildKakaoSummary();
     if (!txt) {
-      showToast('먼저 1판 이상 기록해 주세요!');
+      showToast(settleScope === 'today' ? '오늘 기록된 판이 아직 없어요.' : '먼저 1판 이상 기록해 주세요!');
       return;
     }
     // Switch to settle tab on mobile so user sees the selectable summary box
@@ -3123,6 +3190,7 @@
   }
 
   let historyScope = 'room'; // 'room' | 'all'
+  let settleScope = 'room'; // 'room'(이 모임만) | 'today'(오늘 전체 모임 통합)
   let selectedDateFilter = 'all';
   let selectedPlayerFilter = 'all';
 
@@ -3140,7 +3208,7 @@
 
   function gamesForRoom(roomId) {
     // 지금 쓰고 있는 모임은 메모리 값이 가장 최신 (아직 서버에 안 올라간 판 포함)
-    if (SYNC.on && roomId === curRoomId) return games;
+    if (roomId === curRoomId) return games;
     if (SYNC.on) {
       const remote = remoteRoomGames(roomId);
       if (remote) return remote;
@@ -3166,94 +3234,38 @@
     return all;
   }
 
-  // 현재 범위(이 모임 / 전체 모임, 날짜 필터)로 이름별 누적 손익 집계
-  function buildScopeSummary(srcGames) {
-    const scoped = selectedDateFilter === 'all'
-      ? srcGames
-      : srcGames.filter(g => getGameDate(g) === selectedDateFilter);
-    const byPlayer = new Map();
-    const roomCount = new Map();
-    const dateSet = new Set();
-    scoped.forEach(g => {
-      const d = getGameDate(g);
-      dateSet.add(d);
-      roomCount.set(g._roomId, (roomCount.get(g._roomId) || 0) + 1);
-      g.results.forEach(r => {
-        let p = byPlayer.get(r.name);
-        if (!p) { p = { name: r.name, net: 0, drinks: 0, games: 0, wins: 0 }; byPlayer.set(r.name, p); }
-        p.net += (Number(r.delta) || 0);
-        p.drinks += (Number(r.drinks) || 0);
-        p.games += 1;
-        if (r.rank === 1) p.wins += 1;
+  // 오늘 날짜로 기로된, 모든 모임의 판만 모은다 (모임명·모임별 판 번호를 붙여서)
+  function todayAllGames() {
+    const today = localTodayStr();
+    const all = [];
+    rooms.forEach(rm => {
+      gamesForRoom(rm.id).forEach((g, i) => {
+        if (getGameDate(g) !== today) return;
+        all.push({ ...g, _roomId: rm.id, _roomName: rm.name, _roomIdx: i + 1 });
       });
     });
-    const players = [...byPlayer.values()].sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'ko'));
-    return { scoped, players, roomCount, dates: [...dateSet].sort() };
+    return all;
   }
 
-  function buildUnifiedSummary() {
-    const srcGames = getScopedGamesForHistory();
-    const { scoped, players, roomCount, dates } = buildScopeSummary(srcGames);
-    if (scoped.length === 0) return null;
-
-    const isAll = historyScope === 'all';
-    const curRoomName = (rooms.find(r => r.id === curRoomId) || {}).name || (SYNC.on ? '기본 모임' : '기본 방');
-    const scopeTxt = isAll ? (SYNC.on ? '전체 모임' : '전체 방') : curRoomName;
-    const dayTxt = selectedDateFilter !== 'all'
-      ? formatDateKo(selectedDateFilter)
-      : (dates.length <= 1 ? formatDateKo(dates[0]) : `${formatDateKo(dates[0])} ~ ${formatDateKo(dates[dates.length - 1])}`);
-
-    const lines = [];
-    lines.push(isAll ? `🎳 [볼링 통합 정산 - ${scopeTxt}]` : `🎳 [볼링 정산 - ${scopeTxt}]`);
-    lines.push(`📅 ${dayTxt}${selectedDateFilter === 'all' && dates.length > 1 ? ` (${dates.length}일)` : ''} · 총 ${scoped.length}판`);
-    const usedRooms = isAll ? rooms.filter(rm => roomCount.get(rm.id)) : [];
-    if (usedRooms.length > 1) {
-      lines.push('🏠 ' + usedRooms.map(rm => `${rm.name} ${roomCount.get(rm.id)}판`).join(' · '));
-    }
-    lines.push('');
-    players.forEach((p, i) => {
-      const amt = p.net === 0 ? '0원' : fmtDelta(p.net);
-      const bits = [`${p.games}판`];
-      if (p.wins > 0) bits.push(`1등 ${p.wins}회`);
-      if (p.drinks > 0) bits.push(`☕️ ${p.drinks}잔`);
-      lines.push(`${i + 1}. ${p.name} ${amt} (${bits.join(' · ')})`);
-    });
-    const plus = players.reduce((s, p) => s + Math.max(p.net, 0), 0);
-    const minus = players.reduce((s, p) => s + Math.min(p.net, 0), 0);
-    if (plus > 0 || minus < 0) {
-      lines.push('');
-      lines.push(`💰 받을 돈 +${plus.toLocaleString('ko-KR')}원 / 낼 돈 ${Math.abs(minus).toLocaleString('ko-KR')}원`);
-    }
-    return lines.join('\n');
-  }
-
-  function showCopyFallback(txt) {
-    const modal = $('copyModal');
-    if (!modal) { showToast('복사가 안 돼요. 문구를 직접 적어 주세요.'); return; }
-    $('copyModalText').value = txt;
-    modal.classList.add('open');
-    try {
-      $('copyModalText').focus();
-      $('copyModalText').select();
-    } catch (e) {}
-  }
-
-  function copyTextSmart(txt, okMsg) {
-    const done = ok => { if (ok) showToast(okMsg); else showCopyFallback(txt); };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(txt).then(() => done(true)).catch(() => done(fallbackCopy(txt)));
+  // 누적 정산 범위 토글 라벨·안내문 (로컬 모드에서는 '방', 공유방에서는 '모임')
+  function renderSettleScopeControls(isToday, srcGames, todayStr) {
+    const word = roomWord();
+    const roomBtn = document.querySelector('[data-settle-scope="room"]');
+    const todayBtn = document.querySelector('[data-settle-scope="today"]');
+    if (roomBtn) roomBtn.textContent = `이 ${word}만`;
+    if (todayBtn) todayBtn.textContent = `전체 ${word}(오늘)`;
+    document.querySelectorAll('[data-settle-scope]').forEach(b => b.classList.toggle('active', b.dataset.settleScope === settleScope));
+    const note = $('settleScopeNote');
+    if (!note) return;
+    if (isToday) {
+      const roomN = new Set(srcGames.map(g => g._roomId)).size;
+      note.textContent = srcGames.length
+        ? `📅 ${formatDateKo(todayStr)} · ${word} ${roomN}곳 · 총 ${srcGames.length}판`
+        : `📅 ${formatDateKo(todayStr)}`;
     } else {
-      done(fallbackCopy(txt));
+      const rm = rooms.find(r => r.id === curRoomId);
+      note.textContent = `${rm ? rm.name : '이 ' + word} · 전체 기간 ${games.length}판`;
     }
-  }
-
-  function copyUnifiedSummary() {
-    const txt = buildUnifiedSummary();
-    if (!txt) {
-      showToast('먼저 1판 이상 기록해 주세요!');
-      return;
-    }
-    copyTextSmart(txt, '📋 정산 문구를 복사했어요! 카톡방에 붙여넣으세요.');
   }
 
   function renderHistoryPane() {
@@ -3440,6 +3452,16 @@
       $('panePlay').classList.toggle('hidden', target !== 'play');
       $('paneSettle').classList.toggle('hidden', target !== 'settle');
       $('paneHistory').classList.toggle('hidden', target !== 'history');
+      // ‘오늘’ 기준 화면은 탭을 열 때마다 다시 그려 날짜가 바뀌었거나 다른 기기 기록도 반영한다
+      if (target === 'settle') renderSettlement();
+      if (target === 'history') renderHistoryPane();
+    });
+  });
+
+  document.querySelectorAll('[data-settle-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      settleScope = btn.dataset.settleScope === 'today' ? 'today' : 'room';
+      renderSettlement();
     });
   });
 
@@ -3450,14 +3472,6 @@
       renderHistoryPane();
     });
   });
-
-  if ($('btnCopyUnified')) $('btnCopyUnified').addEventListener('click', copyUnifiedSummary);
-  if ($('copyModalClose')) $('copyModalClose').addEventListener('click', () => $('copyModal').classList.remove('open'));
-  if ($('copyModal')) {
-    $('copyModal').addEventListener('click', e => {
-      if (e.target === $('copyModal')) $('copyModal').classList.remove('open');
-    });
-  }
 
   $('btnToggleAllActive').addEventListener('click', () => {
     if (activeIds.length > 0) {
