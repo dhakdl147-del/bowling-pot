@@ -1191,7 +1191,10 @@
             <button class="scope-btn" data-scope="all">전체 방</button>
           </div>
         </div>
-        <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;" id="playerPnlHint">이름을 누르면 아래 날짜별 기록에서 그 사람 내역만 모아 볼 수 있어요.</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <div style="font-size:12px;color:var(--ink-muted);flex:1 1 190px;" id="playerPnlHint">이름을 누르면 아래 날짜별 기록에서 그 사람 내역만 모아 볼 수 있어요.</div>
+          <button class="btn-ghost" id="btnCopyUnified" type="button" style="white-space:nowrap;">📋 통합 정산 복사</button>
+        </div>
         <div id="playerLifetimeList"></div>
       </section>
 
@@ -1264,6 +1267,17 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="copyModal">
+  <div class="modal">
+    <h3>📋 복사할 문구</h3>
+    <p style="margin:0 0 8px;">길게 눌러 전체 선택 후 복사해 주세요.</p>
+    <textarea id="copyModalText" readonly rows="10" style="width:100%;background:var(--surface-2);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;font-family:inherit;line-height:1.5;resize:vertical;"></textarea>
+    <div class="modal-actions" style="margin-top:12px;">
+      <button class="btn-secondary" id="copyModalClose" type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1314,6 +1328,7 @@
     subRoomsSeeded: false,
     pendingSubRooms: false,
     firstSnapDone: false,
+    allRoomsSig: '',  // 모든 모임의 games at 값 서명 ('전체 모임' 집계 다시 그리기 판단용)
     state: 'off'     // 'off' | 'connecting' | 'live' | 'error'
   };
   const SYNC_PATHS = ['members', 'rules', 'games', 'activeIds', 'teams'];
@@ -1638,6 +1653,16 @@
     return applied;
   }
 
+  // 모든 모임의 games(at) 서명. '전체 모임'으로 볼 때 어느 모임이 바뀌었는지 판단한다.
+  function allRoomsGamesSig(snapVal) {
+    if (!snapVal) return '';
+    return rooms.map(rm => {
+      const dataObj = rm.id === 'default' ? snapVal : (snapVal.subData && snapVal.subData[rm.id]);
+      const cell = dataObj && dataObj.games;
+      return rm.id + '@' + (cell && cell.at ? cell.at : 0);
+    }).join('|');
+  }
+
   function applyRemote(snapVal) {
     if (!snapVal || typeof snapVal !== 'object') return;
     SYNC.lastSnap = snapVal;
@@ -1646,11 +1671,18 @@
     const first = !SYNC.firstSnapDone;
     SYNC.firstSnapDone = true;
     const applied = applyRoomData(curRoomId, dataObj, { force: first });
+    // 지금 보는 모임은 그대로여도, 다른 모임 기록이 바뀌면 '전체 모임' 집계는 다시 그려야 한다
+    const sig = allRoomsGamesSig(snapVal);
+    const otherRoomsChanged = sig !== SYNC.allRoomsSig;
+    SYNC.allRoomsSig = sig;
     if (applied) {
       if (editingGameId && !games.some(g => g.id === editingGameId)) {
         editingGameId = null;
       }
       renderAll();
+      stampSyncTime();
+    } else if (otherRoomsChanged && historyScope === 'all') {
+      renderHistoryPane();
       stampSyncTime();
     }
     if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
@@ -1841,6 +1873,12 @@
     if ($('btnShareRoom')) $('btnShareRoom').classList.toggle('hidden', SYNC.on);
     const lb = $('roomBarLabel');
     if (lb) lb.textContent = SYNC.on ? '🎳 모임' : '🏠 방';
+    // 공유방에서는 '방' 대신 '모임'으로 부른다
+    document.querySelectorAll('[data-scope]').forEach(b => {
+      b.textContent = b.dataset.scope === 'room'
+        ? (SYNC.on ? '이 모임만' : '이 방만')
+        : (SYNC.on ? '전체 모임' : '전체 방');
+    });
     if ($('btnNewRoom')) $('btnNewRoom').textContent = SYNC.on ? '+ 새 모임' : '+ 새 방';
     const cl = $('roomCopyLabel');
     if (cl) cl.textContent = SYNC.on ? '현재 모임 멤버·상금 설정 가져오기' : '현재 방 멤버·상금 설정 가져오기';
@@ -3088,24 +3126,132 @@
   let selectedDateFilter = 'all';
   let selectedPlayerFilter = 'all';
 
+  // 공유방에서는 다른 모임의 판 기록이 이 기기 저장에 없고 실시간 스냅샷에만 있을 수 있다
+  function remoteRoomGames(roomId) {
+    if (!SYNC.on || !SYNC.lastSnap) return null;
+    const dataObj = roomId === 'default' ? SYNC.lastSnap : (SYNC.lastSnap.subData && SYNC.lastSnap.subData[roomId]);
+    const cell = dataObj && dataObj.games;
+    if (!cell || typeof cell !== 'object') return null;
+    try {
+      const val = JSON.parse(cell.v);
+      return Array.isArray(val) ? val : null;
+    } catch (e) { return null; }
+  }
+
+  function gamesForRoom(roomId) {
+    // 지금 쓰고 있는 모임은 메모리 값이 가장 최신 (아직 서버에 안 올라간 판 포함)
+    if (SYNC.on && roomId === curRoomId) return games;
+    if (SYNC.on) {
+      const remote = remoteRoomGames(roomId);
+      if (remote) return remote;
+    }
+    try {
+      const raw = JSON.parse(localStorage.getItem(scopedKeyFor(K_GAMES, roomId)));
+      if (Array.isArray(raw)) return raw;
+    } catch {}
+    return [];
+  }
+
   function getScopedGamesForHistory() {
     if (historyScope === 'room') {
       const curRoom = rooms.find(r => r.id === curRoomId);
-      return games.map((g, i) => ({ ...g, _roomId: curRoomId, _roomName: curRoom ? curRoom.name : '기본 방', _roomIdx: i + 1 }));
+      return games.map((g, i) => ({ ...g, _roomId: curRoomId, _roomName: curRoom ? curRoom.name : (SYNC.on ? '기본 모임' : '기본 방'), _roomIdx: i + 1 }));
     }
     const all = [];
     rooms.forEach(rm => {
-      const key = scopedKeyFor(K_GAMES, rm.id);
-      let arr = [];
-      try {
-        const raw = JSON.parse(localStorage.getItem(key));
-        if (Array.isArray(raw)) arr = raw;
-      } catch {}
-      arr.forEach((g, i) => {
+      gamesForRoom(rm.id).forEach((g, i) => {
         all.push({ ...g, _roomId: rm.id, _roomName: rm.name, _roomIdx: i + 1 });
       });
     });
     return all;
+  }
+
+  // 현재 범위(이 모임 / 전체 모임, 날짜 필터)로 이름별 누적 손익 집계
+  function buildScopeSummary(srcGames) {
+    const scoped = selectedDateFilter === 'all'
+      ? srcGames
+      : srcGames.filter(g => getGameDate(g) === selectedDateFilter);
+    const byPlayer = new Map();
+    const roomCount = new Map();
+    const dateSet = new Set();
+    scoped.forEach(g => {
+      const d = getGameDate(g);
+      dateSet.add(d);
+      roomCount.set(g._roomId, (roomCount.get(g._roomId) || 0) + 1);
+      g.results.forEach(r => {
+        let p = byPlayer.get(r.name);
+        if (!p) { p = { name: r.name, net: 0, drinks: 0, games: 0, wins: 0 }; byPlayer.set(r.name, p); }
+        p.net += (Number(r.delta) || 0);
+        p.drinks += (Number(r.drinks) || 0);
+        p.games += 1;
+        if (r.rank === 1) p.wins += 1;
+      });
+    });
+    const players = [...byPlayer.values()].sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'ko'));
+    return { scoped, players, roomCount, dates: [...dateSet].sort() };
+  }
+
+  function buildUnifiedSummary() {
+    const srcGames = getScopedGamesForHistory();
+    const { scoped, players, roomCount, dates } = buildScopeSummary(srcGames);
+    if (scoped.length === 0) return null;
+
+    const isAll = historyScope === 'all';
+    const curRoomName = (rooms.find(r => r.id === curRoomId) || {}).name || (SYNC.on ? '기본 모임' : '기본 방');
+    const scopeTxt = isAll ? (SYNC.on ? '전체 모임' : '전체 방') : curRoomName;
+    const dayTxt = selectedDateFilter !== 'all'
+      ? formatDateKo(selectedDateFilter)
+      : (dates.length <= 1 ? formatDateKo(dates[0]) : `${formatDateKo(dates[0])} ~ ${formatDateKo(dates[dates.length - 1])}`);
+
+    const lines = [];
+    lines.push(isAll ? `🎳 [볼링 통합 정산 - ${scopeTxt}]` : `🎳 [볼링 정산 - ${scopeTxt}]`);
+    lines.push(`📅 ${dayTxt}${selectedDateFilter === 'all' && dates.length > 1 ? ` (${dates.length}일)` : ''} · 총 ${scoped.length}판`);
+    const usedRooms = isAll ? rooms.filter(rm => roomCount.get(rm.id)) : [];
+    if (usedRooms.length > 1) {
+      lines.push('🏠 ' + usedRooms.map(rm => `${rm.name} ${roomCount.get(rm.id)}판`).join(' · '));
+    }
+    lines.push('');
+    players.forEach((p, i) => {
+      const amt = p.net === 0 ? '0원' : fmtDelta(p.net);
+      const bits = [`${p.games}판`];
+      if (p.wins > 0) bits.push(`1등 ${p.wins}회`);
+      if (p.drinks > 0) bits.push(`☕️ ${p.drinks}잔`);
+      lines.push(`${i + 1}. ${p.name} ${amt} (${bits.join(' · ')})`);
+    });
+    const plus = players.reduce((s, p) => s + Math.max(p.net, 0), 0);
+    const minus = players.reduce((s, p) => s + Math.min(p.net, 0), 0);
+    lines.push('');
+    lines.push(`💰 받을 돈 +${plus.toLocaleString('ko-KR')}원 / 낼 돈 ${Math.abs(minus).toLocaleString('ko-KR')}원`);
+    return lines.join('\n');
+  }
+
+  function showCopyFallback(txt) {
+    const modal = $('copyModal');
+    if (!modal) { showToast('복사가 안 돼요. 문구를 직접 적어 주세요.'); return; }
+    $('copyModalText').value = txt;
+    modal.classList.add('open');
+    try {
+      $('copyModalText').focus();
+      $('copyModalText').select();
+    } catch (e) {}
+  }
+
+  function copyTextSmart(txt, okMsg) {
+    const done = ok => { if (ok) showToast(okMsg); else showCopyFallback(txt); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => done(true)).catch(() => done(fallbackCopy(txt)));
+    } else {
+      done(fallbackCopy(txt));
+    }
+  }
+
+  function copyUnifiedSummary() {
+    const txt = buildUnifiedSummary();
+    if (!txt) {
+      showToast('먼저 1판 이상 기록해 주세요!');
+      return;
+    }
+    copyTextSmart(txt, '📋 정산 문구를 복사했어요! 카톡방에 붙여넣으세요.');
   }
 
   function renderHistoryPane() {
@@ -3302,6 +3448,14 @@
       renderHistoryPane();
     });
   });
+
+  if ($('btnCopyUnified')) $('btnCopyUnified').addEventListener('click', copyUnifiedSummary);
+  if ($('copyModalClose')) $('copyModalClose').addEventListener('click', () => $('copyModal').classList.remove('open'));
+  if ($('copyModal')) {
+    $('copyModal').addEventListener('click', e => {
+      if (e.target === $('copyModal')) $('copyModal').classList.remove('open');
+    });
+  }
 
   $('btnToggleAllActive').addEventListener('click', () => {
     if (activeIds.length > 0) {
