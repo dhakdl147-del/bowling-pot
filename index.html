@@ -3220,8 +3220,10 @@
     });
     const plus = players.reduce((s, p) => s + Math.max(p.net, 0), 0);
     const minus = players.reduce((s, p) => s + Math.min(p.net, 0), 0);
-    lines.push('');
-    lines.push(`💰 받을 돈 +${plus.toLocaleString('ko-KR')}원 / 낼 돈 ${Math.abs(minus).toLocaleString('ko-KR')}원`);
+    if (plus > 0 || minus < 0) {
+      lines.push('');
+      lines.push(`💰 받을 돈 +${plus.toLocaleString('ko-KR')}원 / 낼 돈 ${Math.abs(minus).toLocaleString('ko-KR')}원`);
+    }
     return lines.join('\n');
   }
 
