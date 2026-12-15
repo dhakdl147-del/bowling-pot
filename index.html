@@ -1233,7 +1233,7 @@
     </div>
     <label id="roomCopyWrap" style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-muted);margin-bottom:12px;cursor:pointer;">
       <input type="checkbox" id="roomCopyMembers" checked style="width:auto;">
-      <span>현재 방 멤버·상금 설정 가져오기</span>
+      <span id="roomCopyLabel">현재 방 멤버·상금 설정 가져오기</span>
     </label>
     <div class="modal-actions">
       <button class="btn-secondary" id="roomModalCancel">취소</button>
@@ -1841,6 +1841,9 @@
     if ($('btnShareRoom')) $('btnShareRoom').classList.toggle('hidden', SYNC.on);
     const lb = $('roomBarLabel');
     if (lb) lb.textContent = SYNC.on ? '🎳 모임' : '🏠 방';
+    if ($('btnNewRoom')) $('btnNewRoom').textContent = SYNC.on ? '+ 새 모임' : '+ 새 방';
+    const cl = $('roomCopyLabel');
+    if (cl) cl.textContent = SYNC.on ? '현재 모임 멤버·상금 설정 가져오기' : '현재 방 멤버·상금 설정 가져오기';
   }
 
   // 모임 전환: 떠나는 모임의 밀린 저장을 보낸 뒤, 들어가는 모임 데이터를 채운다
