@@ -1069,10 +1069,11 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">2. 판돈 (<span id="variBadge">오바리</span>) &amp; 방식</h2>
-          <div style="display:flex;gap:4px;">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
             <button class="seg-btn active" id="btnModeSolo" type="button">개인전</button>
             <button class="seg-btn" id="btnModeTeam" type="button">팀바리</button>
             <button class="seg-btn" id="btnModeDrink" type="button">☕️ 음료빵</button>
+            <button class="seg-btn" id="btnModeTeamDrink" type="button">☕️ 팀음료</button>
           </div>
         </div>
         <div class="rule-grid">
@@ -1326,7 +1327,7 @@
   ];
 
   const defaultRules = {
-    playMode: 'solo', // 'solo' | 'team' | 'drink'
+    playMode: 'solo', // 'solo' | 'team' | 'drink' | 'team_drink'
     bet: 5000,
     prize1: 10000,
     mode2: 'even',   // 'prize' | 'even' | 'lose'
@@ -1335,7 +1336,8 @@
     prize3: 0,
     mode4: 'lose',   // 'prize' | 'even' | 'lose'
     prize4: 0,
-    drinkCounts: {}
+    drinkCounts: {},
+    teamDrinkCups: 0
   };
 
   let rooms = (() => {
@@ -1806,6 +1808,68 @@
     });
   }
 
+  function computeTeamDrinkGameResult(participants, r, teamsMap) {
+    const byTeam = {};
+    participants.forEach((p, idx) => {
+      const tm = (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B');
+      if (!byTeam[tm]) byTeam[tm] = { team: tm, totalScore: 0, members: [] };
+      byTeam[tm].totalScore += Number(p.score) || 0;
+      byTeam[tm].members.push(p);
+    });
+
+    const teamList = Object.values(byTeam).sort((a, b) => b.totalScore - a.totalScore || a.team.localeCompare(b.team));
+    if (teamList.length <= 1) {
+      return participants.map((p, idx) => ({
+        ...p,
+        team: (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B'),
+        rank: 1,
+        delta: 0,
+        drinks: 0
+      }));
+    }
+
+    const teamRanks = [];
+    for (let i = 0; i < teamList.length; i++) {
+      if (i > 0 && teamList[i].totalScore === teamList[i - 1].totalScore) {
+        teamRanks.push(teamRanks[i - 1]);
+      } else {
+        teamRanks.push(i + 1);
+      }
+    }
+
+    const maxScore = teamList[0].totalScore;
+    const minScore = teamList[teamList.length - 1].totalScore;
+    const drinksByPlayer = {};
+    participants.forEach(p => { drinksByPlayer[p.id] = 0; });
+
+    if (maxScore !== minScore) {
+      const loseTeams = teamList.filter(t => t.totalScore === minScore);
+      const losers = loseTeams.flatMap(t => t.members);
+      const totalCups = r && Number(r.teamDrinkCups) > 0 ? Number(r.teamDrinkCups) : participants.length;
+      if (losers.length > 0 && totalCups > 0) {
+        const base = Math.floor(totalCups / losers.length);
+        const rem = totalCups % losers.length;
+        losers.forEach((p, idx) => {
+          drinksByPlayer[p.id] = base + (idx < rem ? 1 : 0);
+        });
+      }
+    }
+
+    const rankByTeam = {};
+    teamList.forEach((t, i) => { rankByTeam[t.team] = teamRanks[i]; });
+
+    return participants.map((p, idx) => {
+      const tm = (teamsMap && teamsMap[p.id]) || (idx < Math.ceil(participants.length / 2) ? 'A' : 'B');
+      return {
+        ...p,
+        team: tm,
+        rank: rankByTeam[tm] || 1,
+        delta: 0,
+        drinks: drinksByPlayer[p.id] || 0
+      };
+    });
+  }
+
   function getDefaultDrinkCounts(n) {
     const dc = {};
     if (n <= 1) return dc;
@@ -1848,6 +1912,9 @@
   function computeGameResult(participants, r, tiePrefs = {}) {
     if (r && r.playMode === 'team') {
       return computeTeamGameResult(participants, r, teams);
+    }
+    if (r && r.playMode === 'team_drink') {
+      return computeTeamDrinkGameResult(participants, r, teams);
     }
     const n = participants.length;
     if (n === 0) return [];
@@ -1974,19 +2041,23 @@
   }
 
   function renderRuleControls() {
-    const isTeam = rules.playMode === 'team';
-    const isDrink = rules.playMode === 'drink';
+    const isTeam = rules.playMode === 'team' || rules.playMode === 'team_drink';
+    const isDrink = rules.playMode === 'drink' || rules.playMode === 'team_drink';
+    const isTeamDrink = rules.playMode === 'team_drink';
     const vName = variName(rules.bet);
-    if ($('heroTitle')) $('heroTitle').textContent = isDrink ? '볼링 음료빵 정산기' : `볼링 ${vName} 정산기`;
-    if ($('variBadge')) $('variBadge').textContent = isDrink ? '음료빵' : (isTeam ? `${vName} · 팀바리` : vName);
-    if ($('heroVariSub')) $('heroVariSub').textContent = isDrink
-      ? '☕️ 음료빵 · 진 사람이 커피 사기 (돈 손익 미합산)'
-      : (isTeam
-        ? `${vName} (${fmtWon(rules.bet)}) · 팀바리 합산 승패 정산`
-        : `${vName} (${fmtWon(rules.bet)}) · 판마다 인원 · 1·2·3등 상금 커스텀`);
-    if ($('btnModeSolo')) $('btnModeSolo').classList.toggle('active', !isTeam && !isDrink);
-    if ($('btnModeTeam')) $('btnModeTeam').classList.toggle('active', isTeam);
-    if ($('btnModeDrink')) $('btnModeDrink').classList.toggle('active', isDrink);
+    if ($('heroTitle')) $('heroTitle').textContent = isTeamDrink ? '볼링 팀 음료빵 정산기' : (isDrink ? '볼링 음료빵 정산기' : `볼링 ${vName} 정산기`);
+    if ($('variBadge')) $('variBadge').textContent = isTeamDrink ? '팀 음료빵' : (isDrink ? '음료빵' : (isTeam ? `${vName} · 팀바리` : vName));
+    if ($('heroVariSub')) $('heroVariSub').textContent = isTeamDrink
+      ? '☕️ 팀 음료빵 · 합산 점수 낮은 팀이 커피 사기 (돈 손익 미합산)'
+      : (isDrink
+        ? '☕️ 음료빵 · 진 사람이 커피 사기 (돈 손익 미합산)'
+        : (isTeam
+          ? `${vName} (${fmtWon(rules.bet)}) · 팀바리 합산 승패 정산`
+          : `${vName} (${fmtWon(rules.bet)}) · 판마다 인원 · 1·2·3등 상금 커스텀`));
+    if ($('btnModeSolo')) $('btnModeSolo').classList.toggle('active', rules.playMode === 'solo');
+    if ($('btnModeTeam')) $('btnModeTeam').classList.toggle('active', rules.playMode === 'team');
+    if ($('btnModeDrink')) $('btnModeDrink').classList.toggle('active', rules.playMode === 'drink');
+    if ($('btnModeTeamDrink')) $('btnModeTeamDrink').classList.toggle('active', isTeamDrink);
     if ($('btnAutoPrize')) $('btnAutoPrize').classList.toggle('hidden', isTeam || isDrink);
     if ($('btnAutoTeams')) $('btnAutoTeams').classList.toggle('hidden', !isTeam);
     if ($('betLabel')) $('betLabel').textContent = isTeam ? '인당 판돈' : '판당 참가비';
@@ -2015,6 +2086,62 @@
     if (n < 2) {
       if ($('drinkRuleBox')) $('drinkRuleBox').innerHTML = '';
       $('rulePreview').textContent = '최소 2명 이상 선택해 주세요.';
+      return;
+    }
+
+    if (isTeamDrink) {
+      const sel = getSelectedMembers();
+      ensureTeams(sel);
+      const cnt = { A: 0, B: 0, C: 0 };
+      sel.forEach(m => { cnt[teams[m.id]] = (cnt[teams[m.id]] || 0) + 1; });
+      const activeTeams = ['A', 'B', 'C'].filter(t => cnt[t] > 0).map(t => `${t}팀 ${cnt[t]}명`);
+      const cups = Number(rules.teamDrinkCups) > 0 ? Number(rules.teamDrinkCups) : n;
+      rules.teamDrinkCups = cups;
+      const box = $('drinkRuleBox');
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">
+          <span style="font-size:12px;font-weight:700;color:var(--ink-muted);">꼴찌 팀 부담 잔 수</span>
+          <div style="display:flex;gap:4px;">
+            <button type="button" class="btn-ghost" id="btnTeamDrinkAll" style="padding:3px 7px;font-size:11px;">전체 ${n}잔</button>
+            <button type="button" class="btn-ghost" id="btnTeamDrinkHalf" style="padding:3px 7px;font-size:11px;">꼴찌팀 1잔씩</button>
+          </div>
+        </div>
+        <div class="drink-rule-row">
+          <span style="font-size:13px;font-weight:700;">☕️ 꼴찌 팀 총 잔 수</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="drink-step-btn" id="btnTeamDrinkMinus">-</button>
+            <span class="mono" style="min-width:52px;text-align:center;font-weight:800;color:#b45309;">☕️ ${cups}잔</span>
+            <button type="button" class="drink-step-btn" id="btnTeamDrinkPlus">+</button>
+          </div>
+        </div>
+      `;
+      $('btnTeamDrinkMinus').addEventListener('click', () => {
+        rules.teamDrinkCups = Math.max(1, (Number(rules.teamDrinkCups) || n) - 1);
+        writeLS(K_DEFAULTS, rules);
+        renderRuleControls();
+        updateLiveScoreBadges();
+      });
+      $('btnTeamDrinkPlus').addEventListener('click', () => {
+        rules.teamDrinkCups = (Number(rules.teamDrinkCups) || n) + 1;
+        writeLS(K_DEFAULTS, rules);
+        renderRuleControls();
+        updateLiveScoreBadges();
+      });
+      $('btnTeamDrinkAll').addEventListener('click', () => {
+        rules.teamDrinkCups = n;
+        writeLS(K_DEFAULTS, rules);
+        renderRuleControls();
+        updateLiveScoreBadges();
+      });
+      $('btnTeamDrinkHalf').addEventListener('click', () => {
+        const teamSizes = ['A', 'B', 'C'].map(t => cnt[t]).filter(c => c > 0);
+        const minSize = teamSizes.length ? Math.min(...teamSizes) : Math.floor(n / 2);
+        rules.teamDrinkCups = Math.max(1, minSize);
+        writeLS(K_DEFAULTS, rules);
+        renderRuleControls();
+        updateLiveScoreBadges();
+      });
+      $('rulePreview').innerHTML = `<strong>☕️ 팀 음료빵 (${activeTeams.join(' vs ')}):</strong> 합산 점수가 가장 낮은 팀이 총 <strong>${cups}잔</strong>을 나눠 내요! (돈 손익 미합산)`;
       return;
     }
 
@@ -2176,7 +2303,7 @@
 
   function renderScores() {
     const sel = getSelectedMembers();
-    const isTeam = rules.playMode === 'team';
+    const isTeam = rules.playMode === 'team' || rules.playMode === 'team_drink';
     if (isTeam) ensureTeams(sel);
     const list = $('scoreList');
     list.innerHTML = '';
@@ -2211,7 +2338,7 @@
       const rankClass = p ? (p.rank <= 3 ? `rank-${p.rank}` : '') : '';
       const tm = teams[m.id] || 'A';
       const rankText = isTeam ? `${tm}팀` : (p ? `${p.rank}위` : '-');
-      const isDrinkMode = rules.playMode === 'drink';
+      const isDrinkMode = rules.playMode === 'drink' || rules.playMode === 'team_drink';
       const deltaText = isDrinkMode
         ? (p ? (p.drinks > 0 ? `☕️ ${p.drinks}잔` : '0잔') : '-')
         : (p ? fmtDelta(p.delta) : '-');
@@ -2270,7 +2397,7 @@
   function renderTeamScoreboard(sel) {
     const sb = $('teamScoreboard');
     if (!sb) return;
-    if (rules.playMode !== 'team' || sel.length < 2) {
+    if ((rules.playMode !== 'team' && rules.playMode !== 'team_drink') || sel.length < 2) {
       sb.classList.add('hidden');
       sb.innerHTML = '';
       return;
@@ -2291,9 +2418,10 @@
     const maxS = tArr.length ? tArr[0].score : 0;
     const minS = tArr.length ? tArr[tArr.length - 1].score : 0;
     const allEntered = enteredCount === sel.length;
+    const isTeamDrink = rules.playMode === 'team_drink';
     const statusTxt = !allEntered
       ? '점수 입력 중'
-      : (tArr.length <= 1 ? '2팀 이상 나눠주세요' : (maxS === minS ? '무승부 (0원)' : `${tArr.filter(t => t.score === maxS).map(t => t.team + '팀').join('·')} 승!`));
+      : (tArr.length <= 1 ? '2팀 이상 나눠주세요' : (maxS === minS ? (isTeamDrink ? '무승부 (0잔)' : '무승부 (0원)') : `${tArr.filter(t => t.score === maxS).map(t => t.team + '팀').join('·')} 승!${isTeamDrink ? ' ☕️' : ''}`));
 
     sb.classList.remove('hidden');
     sb.innerHTML = `
@@ -2307,7 +2435,7 @@
   function renderTieBreakerBox(sel) {
     const box = $('tieBreakerBox');
     if (!box) return;
-    if (rules.playMode === 'team') {
+    if (rules.playMode === 'team' || rules.playMode === 'team_drink') {
       box.classList.add('hidden');
       box.innerHTML = '';
       return;
@@ -2381,7 +2509,7 @@
 
   function updateLiveScoreBadges() {
     const sel = getSelectedMembers();
-    const isTeam = rules.playMode === 'team';
+    const isTeam = rules.playMode === 'team' || rules.playMode === 'team_drink';
     const allEntered = sel.length >= 2 && sel.every(m => scores[m.id] !== undefined && scores[m.id] !== '');
     let previewMap = {};
     if (allEntered) {
@@ -2405,7 +2533,7 @@
       if (totalTag) totalTag.textContent = hasRaw && hVal !== 0 ? `→ 합계 ${Number(scores[m.id]) + hVal}` : '';
       badge.className = 'rank-badge ' + (p && p.rank <= 3 ? `rank-${p.rank}` : '');
       badge.textContent = isTeam ? `${teams[m.id] || 'A'}팀` : (p ? `${p.rank}위` : '-');
-      const isDrinkMode = rules.playMode === 'drink';
+      const isDrinkMode = rules.playMode === 'drink' || rules.playMode === 'team_drink';
       if (isDrinkMode) {
         pill.className = 'delta-pill ' + (p && p.drinks > 0 ? 'drink' : 'zero');
         pill.textContent = p ? (p.drinks > 0 ? `☕️ ${p.drinks}잔` : '0잔') : '-';
@@ -2509,11 +2637,14 @@
     } else {
       hist.innerHTML = [...games].reverse().map((g, idx) => {
         const gameNo = games.length - idx;
-        const isDrinkGame = g.playMode === 'drink';
+        const isDrinkGame = g.playMode === 'drink' || g.playMode === 'team_drink';
+        const isTeamGame = g.playMode === 'team' || g.playMode === 'team_drink';
         const totalDrinks = isDrinkGame ? g.results.reduce((s, r) => s + (Number(r.drinks) || 0), 0) : 0;
-        const metaTxt = isDrinkGame
-          ? ` · ${g.results.length}명 · ☕️ 음료빵 (${totalDrinks}잔)`
-          : ` · ${g.results.length}명 · 판돈 ${fmtWon(g.bet)}`;
+        const metaTxt = g.playMode === 'team_drink'
+          ? ` · ${g.results.length}명 · ☕️ 팀 음료빵 (${totalDrinks}잔)`
+          : (g.playMode === 'drink'
+            ? ` · ${g.results.length}명 · ☕️ 음료빵 (${totalDrinks}잔)`
+            : ` · ${g.results.length}명 · 판돈 ${fmtWon(g.bet)}`);
         return `
           <div class="game-card">
             <div class="game-head">
@@ -2529,7 +2660,7 @@
             <div class="game-rows">
               ${g.results.map(r => {
                 const hNote = r.handi ? ` (${r.rawScore}${r.handi > 0 ? '+' : ''}${r.handi})` : '';
-                const label = g.playMode === 'team' ? `[${r.team || 'A'}팀] ${r.name}` : `${r.rank}위 ${r.name}`;
+                const label = isTeamGame ? `[${r.team || 'A'}팀] ${r.name}` : `${r.rank}위 ${r.name}`;
                 const rightTxt = isDrinkGame
                   ? ((r.drinks || 0) > 0 ? `☕️ ${r.drinks}잔` : '0잔')
                   : fmtDelta(r.delta);
@@ -2607,11 +2738,11 @@
       return;
     }
 
-    if (rules.playMode === 'team') {
+    if (rules.playMode === 'team' || rules.playMode === 'team_drink') {
       ensureTeams(sel);
       const distinctTeams = new Set(sel.map(m => teams[m.id]));
       if (distinctTeams.size < 2) {
-        showToast('팀바리는 최소 2팀(A팀·B팀)으로 나누어 주세요.');
+        showToast('최소 2팀(A팀·B팀)으로 나누어 주세요.');
         return;
       }
     }
@@ -2635,7 +2766,7 @@
           ...games[idx],
           date: chosenDate,
           playMode: rules.playMode || 'solo',
-          bet: rules.playMode === 'drink' ? 0 : rules.bet,
+          bet: (rules.playMode === 'drink' || rules.playMode === 'team_drink') ? 0 : rules.bet,
           rules: { ...rules },
           tieOrder: { ...tieOrder },
           results
@@ -2652,7 +2783,7 @@
         id: 'g_' + Date.now(),
         date: chosenDate,
         playMode: rules.playMode || 'solo',
-        bet: rules.playMode === 'drink' ? 0 : rules.bet,
+        bet: (rules.playMode === 'drink' || rules.playMode === 'team_drink') ? 0 : rules.bet,
         rules: { ...rules },
         tieOrder: { ...tieOrder },
         createdAt: new Date().toISOString(),
@@ -2685,7 +2816,18 @@
     }
     lines.push('', '📌 판별 기록');
     games.forEach((g, idx) => {
-      if (g.playMode === 'drink') {
+      if (g.playMode === 'team_drink') {
+        const tmMap = {};
+        g.results.forEach(r => {
+          const t = r.team || 'A';
+          if (!tmMap[t]) tmMap[t] = { team: t, score: 0, names: [] };
+          tmMap[t].score += r.score;
+          tmMap[t].names.push(r.drinks > 0 ? `${r.name}(☕️${r.drinks}잔)` : r.name);
+        });
+        const tSummary = Object.values(tmMap).sort((a, b) => b.score - a.score)
+          .map(t => `${t.team}팀(${t.score}점: ${t.names.join(',')})`).join(' vs ');
+        lines.push(`${idx + 1}판 [팀 음료빵]: ${tSummary}`);
+      } else if (g.playMode === 'drink') {
         const top = g.results.map(r => `${r.rank}위 ${r.name}(${r.score}${r.drinks > 0 ? ', ☕️' + r.drinks + '잔' : ''})`).join(' / ');
         lines.push(`${idx + 1}판 [음료빵]: ${top}`);
       } else if (g.playMode === 'team') {
@@ -2873,11 +3015,14 @@
           </div>
           ${[...dayGames].reverse().map(g => {
             const roomTag = historyScope === 'all' ? `[${g._roomName}] ` : '';
-            const isDrinkGame = g.playMode === 'drink';
+            const isDrinkGame = g.playMode === 'drink' || g.playMode === 'team_drink';
+            const isTeamGame = g.playMode === 'team' || g.playMode === 'team_drink';
             const totalDrinks = isDrinkGame ? g.results.reduce((s, r) => s + (Number(r.drinks) || 0), 0) : 0;
-            const metaTxt = isDrinkGame
-              ? ` · ${g.results.length}명 · ☕️ 음료빵 (${totalDrinks}잔)`
-              : ` · ${g.results.length}명 · 판돈 ${fmtWon(g.bet)}`;
+            const metaTxt = g.playMode === 'team_drink'
+              ? ` · ${g.results.length}명 · ☕️ 팀 음료빵 (${totalDrinks}잔)`
+              : (g.playMode === 'drink'
+                ? ` · ${g.results.length}명 · ☕️ 음료빵 (${totalDrinks}잔)`
+                : ` · ${g.results.length}명 · 판돈 ${fmtWon(g.bet)}`);
             return `
               <div class="game-card" style="background:var(--surface);">
                 <div class="game-head">
@@ -2889,6 +3034,7 @@
                 <div class="game-rows">
                   ${g.results.map(r => {
                     const hl = selectedPlayerFilter === r.name ? 'font-weight:800;' : '';
+                    const label = isTeamGame ? `[${r.team || 'A'}팀] ${r.name}` : `${r.rank}위 ${r.name}`;
                     const rightTxt = isDrinkGame
                       ? ((r.drinks || 0) > 0 ? `☕️ ${r.drinks}잔` : '0잔')
                       : fmtDelta(r.delta);
@@ -2898,7 +3044,7 @@
                     const rightStyle = isDrinkGame && (r.drinks || 0) > 0 ? 'color:#b45309;font-weight:800' : 'font-weight:700';
                     return `
                       <div class="game-row" style="${hl}">
-                        <span>${r.rank}위 ${r.name} <span class="mono" style="color:var(--ink-muted)">(${r.score}점)</span></span>
+                        <span>${label} <span class="mono" style="color:var(--ink-muted)">(${r.score}점)</span></span>
                         <span class="mono ${rightCls}" style="${rightStyle}">${rightTxt}</span>
                       </div>`;
                   }).join('')}
@@ -3079,6 +3225,12 @@
 
   $('btnModeDrink').addEventListener('click', () => {
     rules.playMode = 'drink';
+    writeLS(K_DEFAULTS, rules);
+    renderAll();
+  });
+
+  $('btnModeTeamDrink').addEventListener('click', () => {
+    rules.playMode = 'team_drink';
     writeLS(K_DEFAULTS, rules);
     renderAll();
   });
