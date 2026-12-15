@@ -2853,7 +2853,7 @@
     const cum = $('cumulativeList');
     if (list.length === 0) {
       cum.innerHTML = isToday
-        ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘 ${formatDateKo(todayStr)}에 기록된 판이 없어요.<br>다른 모임에서 오늘 친 판도 여기에 함께 모여요.</div>`
+        ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘 ${formatDateKo(todayStr)}에 기록된 판이 없어요.<br>다른 ${roomWord()}에서 오늘 친 판도 여기에 함께 모여요.</div>`
         : `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;">아직 기록된 판이 없어요. 왼쪽에서 점수를 입력해 주세요!</div>`;
     } else {
       cum.innerHTML = list.map(x => {
