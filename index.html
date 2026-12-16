@@ -1698,10 +1698,10 @@
       }
       renderAll();
       stampSyncTime();
-    } else if (otherRoomsChanged && (historyScope === 'all' || settleScope === 'today')) {
+    } else if (otherRoomsChanged) {
       if (historyScope === 'all') renderHistoryPane();
-      // 오늘 전체 모임 통합 정산도 다른 기기가 기록한 오늘 판을 바로 반영한다
-      if (settleScope === 'today') renderSettlement();
+      // 오늘 전체 모임 통합 정산과 상단 누적 총 상금·커피 수량도 다른 모임 기록을 바로 반영한다
+      renderSettlement();
       stampSyncTime();
     }
     if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중');
@@ -3442,6 +3442,7 @@
     const groupSeen = {}; // key -> Set(판 꼬리표)
     const gkeys = effectiveGameKeys(srcGames); // 꼬리표 없는 옛 판도 점수로 같은 판 묶음
     let totalPot = 0;
+    let totalDrinks = 0;
     (srcGames || []).forEach((g, gi) => {
       const gkey = gkeys[gi];
       (g.results || []).forEach(r => {
@@ -3452,6 +3453,7 @@
         }
         totals[key].net += (Number(r.delta) || 0);
         totals[key].drinks += (Number(r.drinks) || 0);
+        totalDrinks += (Number(r.drinks) || 0);
         if (!groupSeen[key].has(gkey)) {
           groupSeen[key].add(gkey);
           totals[key].games += 1;
@@ -3469,7 +3471,7 @@
     }).sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'ko'));
 
     const transfers = buildMinTransfers(list);
-    return { list, transfers, totalPot, gameCount: countGameGroups(srcGames), betCount: (srcGames || []).length };
+    return { list, transfers, totalPot, totalDrinks, gameCount: countGameGroups(srcGames), betCount: (srcGames || []).length };
   }
 
   // Greedy min-transfer matching: 송금 횟수를 가장 적게 만드는 조합
@@ -3500,7 +3502,11 @@
     renderSettleScopeControls(isToday, srcGames, todayDateLabel);
 
     $('statGames').textContent = countGameGroups(games) + '판';
-    $('statPot').textContent = fmtWon(roomTotals.totalPot);
+    // 누적 총 상금·커피는 모임 구분 없이 모든 모임의 판을 합산해 보여준다
+    const allRoomsGames = [];
+    rooms.forEach(rm => { gamesForRoom(rm.id).forEach(g => allRoomsGames.push(g)); });
+    const allTotals = calcTotals(allRoomsGames, 'name');
+    $('statPot').innerHTML = `${fmtWon(allTotals.totalPot)}<span style="display:block;font-size:12px;font-weight:700;color:#b45309;margin-top:2px;">☕️ ${allTotals.totalDrinks}잔</span>`;
     $('historyCount').textContent = (() => {
       const gc = isToday ? countGameGroups(srcGames) : roomTotals.gameCount;
       const bc = isToday ? srcGames.length : roomTotals.betCount;
