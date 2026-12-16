@@ -2505,26 +2505,56 @@
 
   const $ = id => document.getElementById(id);
 
-  function localTodayStr() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
+  function localDateStr(d) {
+    const dt = d instanceof Date ? d : new Date(d);
+    if (isNaN(dt.getTime())) return '';
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
     return `${y}-${m}-${day}`;
+  }
+
+  function localTodayStr() {
+    return localDateStr(new Date());
+  }
+
+  // 볼링 하루는 새벽 5시에 끊는다: 00:00~04:59는 전날, 05:00~23:59는 오늘
+  function currentBowlingDay() {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < 5 ? 1 : 0));
+    return localDateStr(d);
   }
 
   function getGameDate(g) {
     if (g.date && /^\d{4}-\d{2}-\d{2}$/.test(g.date)) return g.date;
     if (g.createdAt) {
       const d = new Date(g.createdAt);
-      if (!isNaN(d.getTime())) {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
-      }
+      if (!isNaN(d.getTime())) return localDateStr(d);
     }
     return localTodayStr();
+  }
+
+  // 날짜 입력을 따로 바꾸지 않은 판은 새벽 5시 전 생성분을 전날 볼링 하루로 묶는다.
+  // 날짜를 수동으로 바꾼 판이나 createdAt 이 없는 판은 적힌 실제 날짜를 그대로 쓴다.
+  function getGameBowlingDay(g) {
+    const actualDate = getGameDate(g);
+    if (!g || !g.createdAt) return actualDate;
+    const created = new Date(g.createdAt);
+    if (isNaN(created.getTime())) return actualDate;
+    if (!g.date || !/^\d{4}-\d{2}-\d{2}$/.test(g.date)) return actualDate;
+    if (g.date !== localDateStr(created)) return actualDate;
+    if (created.getHours() < 5) {
+      return localDateStr(new Date(created.getFullYear(), created.getMonth(), created.getDate() - 1));
+    }
+    return actualDate;
+  }
+
+  // 오늘(새벽 5시 기준 묶음)에 포함된 판들의 실제 날짜를 정확히 표시한다
+  function todayGamesDateLabel(srcGames) {
+    const dates = [...new Set((srcGames || []).map(g => getGameDate(g)))].sort();
+    if (dates.length === 0) return formatDateKo(localTodayStr());
+    if (dates.length === 1) return formatDateKo(dates[0]);
+    return `${formatDateKo(dates[0])} ~ ${formatDateKo(dates[dates.length - 1])}`;
   }
 
   function formatDateKo(ymd) {
@@ -3142,6 +3172,21 @@
     $('memberEditor').classList.toggle('hidden', !editMemberMode && members.length >= 4 && false);
   }
 
+  function nextGameLabelText() {
+    const todayStr = localTodayStr();
+    const selectedDate = ($('gameDateInput') && $('gameDateInput').value) ? $('gameDateInput').value : todayStr;
+    const relevant = selectedDate === todayStr
+      ? games.filter(g => getGameBowlingDay(g) === currentBowlingDay())
+      : games.filter(g => getGameDate(g) === selectedDate);
+    return `${countGameGroups(relevant) + 1}판`;
+  }
+
+  function renderNextGameLabel() {
+    if (editingGameId) return;
+    const label = $('nextGameLabel');
+    if (label) label.textContent = nextGameLabelText();
+  }
+
   function renderScores() {
     const sel = getSelectedMembers();
     const isTeam = rules.playMode === 'team' || rules.playMode === 'team_drink';
@@ -3155,7 +3200,7 @@
       $('btnBottomSave').textContent = '✅ 수정 저장';
       $('btnCancelEdit').classList.remove('hidden');
     } else {
-      $('nextGameLabel').textContent = `${countGameGroups(games) + 1}판`;
+      $('nextGameLabel').textContent = nextGameLabelText();
       $('btnSaveGame').textContent = '이 판 기록하기';
       $('btnBottomSave').textContent = '✅ 판 기록하기';
       $('btnCancelEdit').classList.add('hidden');
@@ -3451,8 +3496,8 @@
     const srcGames = isToday ? todayAllGames() : games;
     const roomTotals = calcTotals(games);
     const { list, transfers } = isToday ? calcTotals(srcGames, 'name') : roomTotals;
-    const todayStr = localTodayStr();
-    renderSettleScopeControls(isToday, srcGames, todayStr);
+    const todayDateLabel = todayGamesDateLabel(srcGames);
+    renderSettleScopeControls(isToday, srcGames, todayDateLabel);
 
     $('statGames').textContent = countGameGroups(games) + '판';
     $('statPot').textContent = fmtWon(roomTotals.totalPot);
@@ -3465,7 +3510,7 @@
     const cum = $('cumulativeList');
     if (list.length === 0) {
       cum.innerHTML = isToday
-        ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘 ${formatDateKo(todayStr)}에 기록된 판이 없어요.<br>다른 ${roomWord()}에서 오늘 친 판도 여기에 함께 모여요.</div>`
+        ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘(새벽 5시 기준) 기록된 판이 없어요.<br>다른 ${roomWord()}에서 오늘 친 판도 여기에 함께 모여요.</div>`
         : `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;">아직 기록된 판이 없어요. 왼쪽에서 점수를 입력해 주세요!</div>`;
     } else {
       cum.innerHTML = list.map(x => {
@@ -3507,7 +3552,7 @@
     const hist = $('gameHistory');
     if (srcGames.length === 0) {
       hist.innerHTML = isToday
-        ? `<div style="color:var(--ink-muted);font-size:13px;">오늘 기록된 판이 없어요.</div>`
+        ? `<div style="color:var(--ink-muted);font-size:13px;">오늘(새벽 5시 기준) 기록된 판이 없어요.</div>`
         : `<div style="color:var(--ink-muted);font-size:13px;">기록이 쌓이면 여기에 표시됩니다.</div>`;
     } else {
       // 같은 판으로 합산된 내기는 카드에 표시해 둠 (꼬리표 없는 옛 판도 점수로 묶인 경우 포함)
@@ -3740,14 +3785,14 @@
     const srcGames = todayAllGames();
     if (srcGames.length === 0) return null;
     const { list, transfers } = calcTotals(srcGames, 'name');
-    const todayStr = localTodayStr();
+    const todayDateLabel = todayGamesDateLabel(srcGames);
     const roomOrder = [];
     const roomCount = new Map();
     srcGames.forEach(g => {
       if (!roomCount.has(g._roomId)) { roomCount.set(g._roomId, 0); roomOrder.push(g._roomId); }
       roomCount.set(g._roomId, roomCount.get(g._roomId) + 1);
     });
-    const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${formatDateKo(todayStr)} · 총 ${countGameGroups(srcGames)}판${srcGames.length !== countGameGroups(srcGames) ? ` · 내기 ${srcGames.length}건` : ''} (${roomWord()} ${roomCount.size}곳)`];
+    const lines = ['🎳 [오늘 전체 모임 통합 정산]', `📅 ${todayDateLabel} · 총 ${countGameGroups(srcGames)}판${srcGames.length !== countGameGroups(srcGames) ? ` · 내기 ${srcGames.length}건` : ''} (${roomWord()} ${roomCount.size}곳)`];
     // 같은 판이 두 모임에 나뉘어 기록된 경우, 모임별 '판'을 그대로 적으면 합계가 안 맞아 보이므로
     // 이럴 때는 모임별로 '내기 N건'을 적는다(모임별 합계 = 전체 내기 건수)
     const dayMerged = srcGames.length !== countGameGroups(srcGames);
@@ -3845,7 +3890,7 @@
   function copyKakao() {
     const txt = buildKakaoSummary();
     if (!txt) {
-      showToast(settleScope === 'today' ? '오늘 기록된 판이 아직 없어요.' : '먼저 1판 이상 기록해 주세요!');
+      showToast(settleScope === 'today' ? '오늘(새벽 5시 기준) 기록된 판이 아직 없어요.' : '먼저 1판 이상 기록해 주세요!');
       return;
     }
     // Switch to settle tab on mobile so user sees the selectable summary box
@@ -3908,13 +3953,13 @@
     return all;
   }
 
-  // 오늘 날짜로 기로된, 모든 모임의 판만 모은다 (모임명·모임별 판 번호를 붙여서)
+  // 오늘(새벽 5시 기준)로 묶인, 모든 모임의 판만 모은다 (모임명·모임별 판 번호를 붙여서)
   function todayAllGames() {
-    const today = localTodayStr();
+    const bowlingDay = currentBowlingDay();
     const all = [];
     rooms.forEach(rm => {
       gamesForRoom(rm.id).forEach((g, i) => {
-        if (getGameDate(g) !== today) return;
+        if (getGameBowlingDay(g) !== bowlingDay) return;
         all.push({ ...g, _roomId: rm.id, _roomName: rm.name, _roomIdx: i + 1 });
       });
     });
@@ -3922,7 +3967,7 @@
   }
 
   // 누적 정산 범위 토글 라벨·안내문 (로컬 모드에서는 '방', 공유방에서는 '모임')
-  function renderSettleScopeControls(isToday, srcGames, todayStr) {
+  function renderSettleScopeControls(isToday, srcGames, todayDateLabel) {
     const word = roomWord();
     const roomBtn = document.querySelector('[data-settle-scope="room"]');
     const todayBtn = document.querySelector('[data-settle-scope="today"]');
@@ -3936,8 +3981,8 @@
       const gc = countGameGroups(srcGames);
       const betTxt = srcGames.length !== gc ? ` · 내기 ${srcGames.length}건` : '';
       note.textContent = srcGames.length
-        ? `📅 ${formatDateKo(todayStr)} · ${word} ${roomN}곳 · 총 ${gc}판${betTxt}`
-        : `📅 ${formatDateKo(todayStr)}`;
+        ? `📅 ${todayDateLabel} · ${word} ${roomN}곳 · 총 ${gc}판${betTxt} (새벽 5시 기준)`
+        : `📅 ${todayDateLabel} · 새벽 5시 기준 기록 없음`;
     } else {
       const rm = rooms.find(r => r.id === curRoomId);
       const gc = countGameGroups(games);
@@ -4160,6 +4205,10 @@
       renderHistoryPane();
     });
   });
+
+  const onGameDateChange = () => renderNextGameLabel();
+  $('gameDateInput').addEventListener('change', onGameDateChange);
+  $('gameDateInput').addEventListener('input', onGameDateChange);
 
   $('btnToggleAllActive').addEventListener('click', () => {
     if (activeIds.length > 0) {
