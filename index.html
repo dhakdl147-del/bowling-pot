@@ -1239,7 +1239,7 @@
     </div>
     <label id="roomCopyWrap" style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-muted);margin-bottom:12px;cursor:pointer;">
       <input type="checkbox" id="roomCopyMembers" checked style="width:auto;">
-      <span id="roomCopyLabel">현재 방 멤버·상금 설정 가져오기</span>
+      <span id="roomCopyLabel">기존 방 인원·상금 설정 가져오기</span>
     </label>
     <div class="modal-actions">
       <button class="btn-secondary" id="roomModalCancel">취소</button>
@@ -2445,6 +2445,70 @@
 
   loadRoomState();
 
+  /* ---------- 새 모임 인원: 모든 모임의 인원을 합쳐서 ----------
+     지금 보는 모임은 화면에 있는 그대로, 다른 모임은 공유방 스냅샷(또는 이 기기 저장)에서 읽어 온다. */
+  function membersOfRoom(roomId) {
+    if (roomId === curRoomId && Array.isArray(members) && members.length) return members;
+    let list = null;
+    if (SYNC.on) {
+      const snap = SYNC.lastSnap;
+      if (snap) {
+        const obj = roomId === 'default' ? snap : (snap.subData && snap.subData[roomId]);
+        const cell = obj && obj.members;
+        if (cell && typeof cell.v === 'string') { try { list = JSON.parse(cell.v); } catch (e) { list = null; } }
+      }
+    } else {
+      try {
+        const raw = localStorage.getItem(scopedKeyFor(K_MEMBERS, roomId));
+        list = raw ? JSON.parse(raw) : null;
+      } catch (e) { list = null; }
+    }
+    return Array.isArray(list) ? list : [];
+  }
+
+  // 모든 모임의 인원을 id·이름 기준으로 중복 없이 모은다 (지금 모임 인원이 먼저, 그 모임의 id·핸디를 그대로 쓴다)
+  function collectAllRoomMembers() {
+    const out = [];
+    const seenId = new Set();
+    const seenName = new Set();
+    const add = (m) => {
+      if (!m || typeof m !== 'object') return;
+      const id = String(m.id == null ? '' : m.id);
+      const name = String(m.name == null ? '' : m.name).trim();
+      if (!id || !name) return;
+      const nameKey = name.replace(/\s+/g, '');
+      if (seenId.has(id) || seenName.has(nameKey)) return;
+      seenId.add(id);
+      seenName.add(nameKey);
+      out.push({ ...m, id, name });
+    };
+    (members || []).forEach(add);
+    rooms.forEach(rm => { if (rm.id !== curRoomId) membersOfRoom(rm.id).forEach(add); });
+    return out;
+  }
+
+  // 새 모임에서 선택해 둘 사람: 지금 모임에서 고른 사람을 그대로, 이름이 같으면 다른 id라도 같은 사람으로 본다
+  function activeIdsForNewRoom(list) {
+    const idSet = new Set(list.map(m => m.id));
+    const idByName = new Map();
+    list.forEach(m => {
+      const k = String(m.name == null ? '' : m.name).replace(/\s+/g, '');
+      if (k && !idByName.has(k)) idByName.set(k, m.id);
+    });
+    const curNameById = new Map((members || []).map(m => [String(m.id), String(m.name == null ? '' : m.name)]));
+    const out = [];
+    (activeIds || []).forEach(id => {
+      let target = idSet.has(id) ? id : null;
+      if (!target) {
+        const nm = curNameById.get(String(id));
+        const k = nm == null ? '' : nm.replace(/\s+/g, '');
+        if (k && idByName.has(k)) target = idByName.get(k);
+      }
+      if (target && !out.includes(target)) out.push(target);
+    });
+    return out;
+  }
+
   function escHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -2467,7 +2531,7 @@
     });
     if ($('btnNewRoom')) $('btnNewRoom').textContent = SYNC.on ? '+ 새 모임' : '+ 새 방';
     const cl = $('roomCopyLabel');
-    if (cl) cl.textContent = SYNC.on ? '현재 모임 멤버·상금 설정 가져오기' : '현재 방 멤버·상금 설정 가져오기';
+    if (cl) cl.textContent = SYNC.on ? '기존 모임 인원·상금 설정 가져오기' : '기존 방 인원·상금 설정 가져오기';
   }
 
   // 모임 전환: 떠나는 모임의 밀린 저장을 보낸 뒤, 들어가는 모임 데이터를 채운다
@@ -4457,6 +4521,7 @@
     $('roomModalTitle').textContent = SYNC.on ? '새 모임 만들기' : '새 방 만들기';
     $('roomModalOk').textContent = '만들기';
     $('roomNameInput').value = `모임 ${rooms.length + 1}`;
+    $('roomCopyMembers').checked = true;  // 인원·상금 설정 가져오기가 기본
     $('roomCopyWrap').classList.remove('hidden');
     $('roomModal').classList.add('open');
     setTimeout(() => $('roomNameInput').select(), 50);
@@ -4513,9 +4578,14 @@
     } else {
       const newId = 'r_' + Date.now();
       const copyPrev = $('roomCopyMembers').checked;
-      const prevMembers = copyPrev ? JSON.parse(JSON.stringify(members)) : JSON.parse(JSON.stringify(defaultMembers));
+      // 새 모임에는 지금 모임 인원뿐 아니라 이미 만들어 둔 모든 모임의 인원을 합쳐 넣는다
+      const mergedMembers = collectAllRoomMembers();
+      const prevMembers = mergedMembers.length ? mergedMembers : JSON.parse(JSON.stringify(defaultMembers));
       const prevRules = copyPrev ? { ...rules } : { ...defaultRules };
-      const prevActive = copyPrev ? [...activeIds] : prevMembers.map(m => m.id);
+      // 지금 모임에서 고른 사람은 그대로 선택해 두고, 이름이 같으면 다른 id라도 같은 사람으로 본다
+      let prevActive = copyPrev ? activeIdsForNewRoom(prevMembers) : [];
+      // 고른 사람이 없거나 한 명뿐이면 새 모임을 바로 쓸 수 있게 전체 인원을 선택한다
+      if (prevActive.length < 2) prevActive = prevMembers.map(m => m.id);
       flushPendingPushes();  // 이전 모임에 밀린 저장을 먼저 보낸다
       rooms.push({ id: newId, name });
       saveRooms();
