@@ -655,6 +655,17 @@
     padding: 3px 0;
   }
 
+  /* 판별 행: 금액이 '원'만 다음 줄로 떨어지지 않게 오른쪽은 줄바꿈 금지 */
+  .game-row > span:first-child {
+    min-width: 0;
+  }
+
+  .game-row > span:last-child {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    margin-left: 8px;
+  }
+
   /* Settlement */
   .settle-row {
     display: flex;
@@ -664,6 +675,59 @@
     background: var(--surface-2);
     border-radius: 12px;
     margin-bottom: 8px;
+  }
+
+  /* 사람별 손익 행: 윗줄에 이름·금액, 아랫줄에 세부내역 (모바일에서 '1등 N회'·'원'이 끊기지 않게) */
+  .pnl-row {
+    padding: 10px 12px;
+    background: var(--surface-2);
+    border-radius: 12px;
+    margin-bottom: 8px;
+  }
+
+  .pnl-row-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .pnl-row-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pnl-row-amt {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    font-weight: 800;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pnl-row-meta {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    line-height: 1.45;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
+
+  .pnl-row-meta .drink-badge {
+    margin-left: 4px;
+  }
+
+  .pnl-sel {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--accent);
+    font-weight: 700;
   }
 
   .transfer-row {
@@ -954,6 +1018,7 @@
     border-radius: 8px;
     background: var(--surface);
     border: 1px solid var(--line);
+    white-space: nowrap;
   }
   .net-badge.pos { color: var(--win); background: var(--win-soft); border-color: transparent; }
   .net-badge.neg { color: var(--lose); background: var(--lose-soft); border-color: transparent; }
@@ -1385,7 +1450,10 @@
     const stored = readStoredCurRoomId();
     // 공유방은 아직 subRooms 를 모르므로 저장된 값을 그대로 쓰고, 목록이 오면 검증해 바로잡는다
     if (SYNC.on) return stored || 'default';
-    return rooms.some(r => r.id === stored) ? stored : rooms[0].id;
+    // 목록에서 감춘(archived) 모임은 고를 수 없으니 활성 모임으로 연다
+    const act = rooms.filter(r => !r.archived);
+    const list = act.length ? act : rooms;
+    return list.some(r => r.id === stored) ? stored : list[0].id;
   })();
 
   function scopedKeyFor(key, roomId) {
@@ -1458,6 +1526,10 @@
   }
 
   function roomWord() { return SYNC.on ? '모임' : '방'; }
+
+  /* 모임 삭제는 '기록이 없을 때만' 실제로 지우고, 기록이 있으면 archived: true 로 목록에서만 감춘다.
+     archived 모임의 games·에버·통계는 지우지 않고 모든 집계(날짜·통계, 누적 정산, 누적 총 상금)에 그대로 넣는다. */
+  function activeRooms() { return rooms.filter(r => !r.archived); }
 
   function queuePush(path) {
     if (!SYNC.on || !path || SYNC.applying) return;
@@ -1542,12 +1614,15 @@
     }
     const out = [{ id: 'default', name: defaultName }];
     if (Array.isArray(list)) {
+      // '기본 방'도 기록이 있으면 목록에서 감출 수 있으므로 archived 상태를 잃지 않게 같이 옮긴다
+      const d = list.find(r => r && typeof r === 'object' && String(r.id) === 'default');
+      if (d && d.archived === true) out[0].archived = true;
       list.forEach(r => {
         if (!r || typeof r !== 'object') return;
         const id = String(r.id == null ? '' : r.id);
         if (!id || id === 'default' || !ROOM_ID_RE.test(id) || out.some(x => x.id === id)) return;
         const name = String(r.name == null ? '' : r.name).trim();
-        out.push({ id, name: name || '모임' });
+        out.push(r.archived === true ? { id, name: name || '모임', archived: true } : { id, name: name || '모임' });
       });
     }
     return out;
@@ -2250,7 +2325,7 @@
     if (!players.length) return [];
     const sent = [];
     rooms.forEach(rm => {
-      if (!rm || rm.id === curRoomId) return;
+      if (!rm || rm.id === curRoomId || rm.archived) return;   // 감춘 모임으로는 점수를 넘기지 않는다
       const list = membersOfRoom(rm.id);
       if (!list.length) return;
       const bundle = {};
@@ -2483,7 +2558,7 @@
       out.push({ ...m, id, name });
     };
     (members || []).forEach(add);
-    rooms.forEach(rm => { if (rm.id !== curRoomId) membersOfRoom(rm.id).forEach(add); });
+    rooms.forEach(rm => { if (rm.id !== curRoomId && !rm.archived) membersOfRoom(rm.id).forEach(add); });
     return out;
   }
 
@@ -2516,9 +2591,12 @@
   function renderRoomBar() {
     const sel = $('roomSelect');
     if (!sel) return;
-    if (!SYNC.on && !rooms.some(r => r.id === curRoomId)) curRoomId = rooms[0].id;
-    sel.innerHTML = rooms.map(r => `<option value="${escHtml(r.id)}" ${r.id === curRoomId ? 'selected' : ''}>${escHtml(r.name)}</option>`).join('');
-    $('btnDelRoom').classList.toggle('hidden', rooms.length <= 1 || (SYNC.on && curRoomId === 'default'));
+    // 모임 목록·드롭다운에는 지금 쓰는 모임(활성)만 보여 준다. 감춘(archived) 모임은 여기 나오지 않는다.
+    const act = activeRooms();
+    const list = act.length ? act : rooms;
+    if (!SYNC.on && !list.some(r => r.id === curRoomId)) curRoomId = list[0].id;
+    sel.innerHTML = list.map(r => `<option value="${escHtml(r.id)}" ${r.id === curRoomId ? 'selected' : ''}>${escHtml(r.name)}</option>`).join('');
+    $('btnDelRoom').classList.toggle('hidden', act.length <= 1 || (SYNC.on && curRoomId === 'default'));
     // 공유방 안에서는 이미 실시간으로 함께 쓰고 있으니 '공유방 만들기' 버튼만 숨긴다
     if ($('btnShareRoom')) $('btnShareRoom').classList.toggle('hidden', SYNC.on);
     const lb = $('roomBarLabel');
@@ -2536,8 +2614,10 @@
 
   // 모임 전환: 떠나는 모임의 밀린 저장을 보낸 뒤, 들어가는 모임 데이터를 채운다
   function switchRoom(id, opts) {
-    if (!rooms.some(r => r.id === id)) {
-      id = rooms.some(r => r.id === 'default') ? 'default' : rooms[0].id;
+    const act = activeRooms();
+    if (!act.some(r => r.id === id)) {
+      // 감춘 모임으로는 넘어가지 않는다 (우선 '기본 방', 없으면 첫 활성 모임)
+      id = act.some(r => r.id === 'default') ? 'default' : (act[0] ? act[0].id : id);
       if (!opts) opts = { silent: true };
     }
     if (id === curRoomId) { renderRoomBar(); return; }
@@ -2559,11 +2639,13 @@
     }
   }
 
-  // 다른 사람이 보던 모임을 지웠거나 이 기기에 없던 모임이면 안전한 모임으로 옮긴다
+  // 다른 사람이 보던 모임을 지웠거나(archived) 이 기기에 없던 모임이면 안전한 활성 모임으로 옮긴다
   function ensureCurrentRoomValid(opts) {
-    if (rooms.some(r => r.id === curRoomId)) { renderRoomBar(); return; }
+    const act = activeRooms();
+    if (act.some(r => r.id === curRoomId)) { renderRoomBar(); return; }
     dropPendingPushes(curRoomId);
-    const fallback = rooms.some(r => r.id === 'default') ? 'default' : rooms[0].id;
+    const fallback = act.some(r => r.id === 'default') ? 'default'
+      : (act[0] ? act[0].id : (rooms.some(r => r.id === 'default') ? 'default' : rooms[0].id));
     switchRoom(fallback, { silent: true });
   }
 
@@ -3587,14 +3669,12 @@
         const avgLabel = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw} (핸디포함 ${x.avgTotal})` : `에버 ${x.avgRaw}`;
         const drinkTag = x.drinks > 0 ? `<span class="drink-badge">☕️ ${x.drinks}잔</span>` : '';
         return `
-        <div class="settle-row">
-          <div>
-            <strong>${x.name}</strong>${drinkTag}
-            <span style="font-size:12px;color:var(--ink-muted);margin-left:6px;">${x.games}판 · ${avgLabel} · 1등 ${x.wins}회</span>
+        <div class="pnl-row">
+          <div class="pnl-row-head">
+            <span class="pnl-row-name">${x.name}</span>
+            <span class="pnl-row-amt mono ${x.net > 0 ? 'pos' : x.net < 0 ? 'neg' : 'zero'}">${fmtDelta(x.net)}</span>
           </div>
-          <div class="mono ${x.net > 0 ? 'pos' : x.net < 0 ? 'neg' : 'zero'}" style="font-weight:800;">
-            ${fmtDelta(x.net)}
-          </div>
+          <div class="pnl-row-meta">${x.games}판 · ${avgLabel} · 1등 ${x.wins}회${drinkTag}</div>
         </div>`;
       }).join('');
     }
@@ -4113,12 +4193,12 @@
         const cls = p.net > 0 ? 'pos' : p.net < 0 ? 'neg' : 'zero';
         const drinkTag = p.drinks > 0 ? `<span class="drink-badge">☕️ ${p.drinks}잔</span>` : '';
         return `
-          <div class="settle-row" data-filter-player="${p.name}" style="cursor:pointer;${isSel ? 'background:var(--accent-soft);border-radius:10px;padding:8px 10px;margin:0 -10px;' : ''}">
-            <div>
-              <strong>${p.name}</strong>${drinkTag}${isSel ? ' <span style="font-size:11px;color:var(--accent);font-weight:700;">(선택됨)</span>' : ''}
-              <span style="font-size:12px;color:var(--ink-muted);margin-left:6px;">${p.days.size}일 · ${p.games}판 · 에버 ${avg} · 1등 ${p.wins}회</span>
+          <div class="pnl-row" data-filter-player="${p.name}" style="cursor:pointer;${isSel ? 'background:var(--accent-soft);border-radius:10px;padding:8px 10px;margin:0 -10px;' : ''}">
+            <div class="pnl-row-head">
+              <span class="pnl-row-name">${p.name}${isSel ? '<span class="pnl-sel">선택됨</span>' : ''}</span>
+              <span class="pnl-row-amt mono ${cls}">${fmtDelta(p.net)}</span>
             </div>
-            <div class="mono ${cls}" style="font-weight:800;">${fmtDelta(p.net)}</div>
+            <div class="pnl-row-meta">${p.days.size}일 · ${p.games}판 · 에버 ${avg} · 1등 ${p.wins}회${drinkTag}</div>
           </div>
         `;
       }).join('');
@@ -4520,7 +4600,7 @@
     roomModalMode = 'create';
     $('roomModalTitle').textContent = SYNC.on ? '새 모임 만들기' : '새 방 만들기';
     $('roomModalOk').textContent = '만들기';
-    $('roomNameInput').value = `모임 ${rooms.length + 1}`;
+    $('roomNameInput').value = `모임 ${activeRooms().length + 1}`;
     $('roomCopyMembers').checked = true;  // 인원·상금 설정 가져오기가 기본
     $('roomCopyWrap').classList.remove('hidden');
     $('roomModal').classList.add('open');
@@ -4539,25 +4619,41 @@
   });
 
   $('btnDelRoom').addEventListener('click', () => {
-    if (rooms.length <= 1) return;
+    const act = activeRooms();
+    if (act.length <= 1) return;
+    if (!act.some(r => r.id === curRoomId)) return;   // 이미 감춘 모임에서는 누를 일이 없다
     if (SYNC.on && curRoomId === 'default') {
       showToast('기본 방은 삭제할 수 없어요. 예전 기록이 있는 자리예요.');
       return;
     }
     const r = rooms.find(x => x.id === curRoomId);
+    const delId = curRoomId;
+    // 이 모임에 이미 기록된 판 수. 1판이라도 있으면 데이터는 지우지 않고 목록에서만 감춘다.
+    const savedGames = gamesForRoom(delId);
+    const gameCount = savedGames.length;
     $('modalTitle').textContent = `'${r ? r.name : '이 ' + roomWord()}' 삭제`;
-    $('modalDesc').textContent = SYNC.on
-      ? '이 모임의 멤버·판 기록이 함께 사라지고, 공유방에 들어온 다른 사람 화면에서도 빠집니다. 다른 모임 기록은 그대로 남아요.'
-      : '이 방의 멤버·판 기록이 모두 삭제됩니다. 다른 방 기록은 그대로 남아요.';
+    $('modalDesc').textContent = gameCount > 0
+      ? `이 ${roomWord()}을 목록에서 없앱니다. 이미 기록된 ${gameCount}판의 기록·에버·통계는 그대로 남아요.`
+      : `기록된 판이 없어 ${roomWord()}을 목록에서 바로 삭제합니다.`;
     pendingModalAction = () => {
-      const delId = curRoomId;
-      flushPendingPushes();  // 지우는 모임으로 밀린 저장이 남지 않게 먼저 마무리
+      flushPendingPushes();  // 감추거나 지우는 모임으로 밀린 저장이 남지 않게 먼저 마무리
+      if (gameCount > 0) {
+        // 기록 보존이 원칙: games·초안·대로·기기 저장 모두 그대로 두고 목록에서만 감춘다
+        rooms = rooms.map(x => x.id === delId ? { ...x, archived: true } : x);
+        saveRooms();
+        const left = activeRooms();
+        const fallback = left.some(x => x.id === 'default') ? 'default' : (left[0] ? left[0].id : delId);
+        switchRoom(fallback, { silent: true });
+        showToast(`${roomWord()}을 목록에서 지웠어요. 기록 ${gameCount}판은 그대로 남아 있어요.`);
+        return;
+      }
       ROOM_SCOPED.forEach(k => { try { localStorage.removeItem(scopedKeyFor(k, delId)); } catch {} });
       try { localStorage.removeItem(pendingKeyFor(delId)); } catch {}   // 전달된 점수 초안·대기열도 함께 정리
       rooms = rooms.filter(x => x.id !== delId);
       saveRooms();
       deleteRoomRemote(delId);
-      const fallback = rooms.some(x => x.id === 'default') ? 'default' : rooms[0].id;
+      const left = activeRooms();
+      const fallback = left.some(x => x.id === 'default') ? 'default' : (left[0] ? left[0].id : delId);
       switchRoom(fallback, { silent: true });
       showToast(`${roomWord()}을 삭제했어요.`);
     };
