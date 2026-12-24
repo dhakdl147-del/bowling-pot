@@ -60,6 +60,10 @@
     font-family: "Pretendard", -apple-system, BlinkMacSystemFont, sans-serif;
     line-height: 1.45;
     min-height: 100%;
+    max-width: 100%;
+    /* 가로 방어: 내용이 넘쳐도 페이지 전체가 옆으로 밀리지 않게 (clip 지원 브라우저는 sticky/fixed 영향 없는 clip 사용) */
+    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   body {
@@ -72,7 +76,9 @@
   }
 
   .wrap {
+    width: 100%;
     max-width: 1040px;
+    min-width: 0;
     margin: 0 auto;
     padding: 16px 16px 24px;
   }
@@ -203,6 +209,19 @@
     display: grid;
     grid-template-columns: 1fr;
     gap: 14px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 그리드 자식은 기본 min-width:auto 때문에 안쪽 가로 스크롤(strip)의 넓이를 그대로 밀어낸다 → 0으로 고정 */
+  .grid-main > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .tab-pane {
+    min-width: 0;
+    max-width: 100%;
   }
 
   @media (min-width: 820px) {
@@ -224,6 +243,8 @@
     padding: 16px;
     box-shadow: var(--shadow);
     margin-bottom: 14px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .card-head {
@@ -233,6 +254,13 @@
     flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .card-head > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .card-title {
@@ -629,16 +657,25 @@
     justify-content: space-between;
     align-items: center;
     margin-bottom: 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .game-head > div {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .game-title {
     font-weight: 800;
     font-size: 14px;
+    overflow-wrap: anywhere;
   }
 
   .game-meta {
     font-size: 12px;
     color: var(--ink-muted);
+    overflow-wrap: anywhere;
   }
 
   .game-rows {
@@ -658,6 +695,7 @@
   /* 판별 행: 금액이 '원'만 다음 줄로 떨어지지 않게 오른쪽은 줄바꿈 금지 */
   .game-row > span:first-child {
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .game-row > span:last-child {
@@ -683,6 +721,8 @@
     background: var(--surface-2);
     border-radius: 12px;
     margin-bottom: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .pnl-row-head {
@@ -822,12 +862,15 @@
   .room-bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 14px;
     padding: 8px 10px;
     margin-bottom: 12px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .room-select {
@@ -965,11 +1008,22 @@
   }
   .filter-strip {
     display: flex;
+    flex-wrap: nowrap;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
+    overflow-y: hidden;
     padding-bottom: 4px;
     margin-bottom: 10px;
     -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  .filter-strip::-webkit-scrollbar { height: 6px; }
+  .filter-strip::-webkit-scrollbar-thumb {
+    background: var(--line);
+    border-radius: 999px;
   }
   .filter-pill {
     border: 1px solid var(--line);
@@ -993,17 +1047,23 @@
     padding: 12px;
     margin-bottom: 12px;
     background: var(--surface-2);
+    min-width: 0;
+    max-width: 100%;
   }
   .date-group-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 8px;
+    min-width: 0;
   }
   .date-group-title {
     font-size: 14px;
     font-weight: 800;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .date-net-row {
     display: flex;
@@ -1019,6 +1079,9 @@
     background: var(--surface);
     border: 1px solid var(--line);
     white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .net-badge.pos { color: var(--win); background: var(--win-soft); border-color: transparent; }
   .net-badge.neg { color: var(--lose); background: var(--lose-soft); border-color: transparent; }
@@ -1937,6 +2000,8 @@
   let tieOrder = {}; // { memberId: number } lower = higher rank when tied
   let pending = emptyPending(); // 현재 방의 '다른 방에서 온 점수' 초안·대기열
   let editingGameId = null;
+  let manualGameDate = false;   // 사용자가 날짜 입력칸을 직접 바꿨을 때만 true (같은 날 포그라운드 복귀 시 유지)
+  let lastAutoToday = '';       // 마지막으로 자동 반영한 오늘 날짜 (날이 바뀌면 직접 고른 어제 날짜도 오늘로 되돌린다)
   let mergeSameGame = true; // 다른 방에서 온 점수로 기록할 때 '같은 판(1판으로 합산)' 체크 상태
   let editMemberMode = false;
   let pendingModalAction = null;
@@ -2264,6 +2329,13 @@
     return null;
   }
 
+  // 다른 방에서 넘어온 초안 날짜가 지금 볼링 하루(새벽 5시 기준)에 해당하는 최근 날짜인지.
+  // 며칠 전 초안이 오늘 날짜 입력칸을 과거로 고정시키지 않게 할 때 쓴다.
+  function isRecentDraftDate(d) {
+    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+    return d === localTodayStr() || d === currentBowlingDay();
+  }
+
   // 이 방 초안(다른 방에서 온 점수 + 직접 입력한 점수)을 점수 입력칸에 반영한다
   function applyDraftToInputs(roomId, opts) {
     if (roomId !== curRoomId) return false;
@@ -2285,8 +2357,14 @@
         writeLS(K_ACTIVE, activeIds);
       }
     }
-    if ((promoted || (opts && opts.useDate)) && pending.draftDate && $('gameDateInput')) {
-      $('gameDateInput').value = pending.draftDate;
+    // 오래된 대기 초안 날짜가 오늘 날짜 입력칸을 과거로 고정시키지 않게, 최근(오늘 볼링 하루 범위) 초안일 때만 반영한다
+    if ((promoted || (opts && opts.useDate)) && pending.draftDate && $('gameDateInput') && !editingGameId && isRecentDraftDate(pending.draftDate)) {
+      const input = $('gameDateInput');
+      const today = localTodayStr();
+      input.value = pending.draftDate;
+      lastAutoToday = today;
+      // 오늘이 아닌 최근 초안(새벽 5시 전 전날 판 등)은 포그라운드 복귀 때 오늘로 덮이지 않게 직접 고른 날짜로 취급
+      manualGameDate = pending.draftDate !== today;
     }
     return !!(promoted || ids.length);
   }
@@ -2309,7 +2387,13 @@
       const order = new Map(members.map((m, i) => [m.id, i]));
       activeIds.sort((a, b) => (order.get(a) ?? 9999) - (order.get(b) ?? 9999));
       writeLS(K_ACTIVE, activeIds);
-      if (pending.draftDate && $('gameDateInput')) $('gameDateInput').value = pending.draftDate;
+      if (pending.draftDate && $('gameDateInput') && !editingGameId && isRecentDraftDate(pending.draftDate)) {
+        const input = $('gameDateInput');
+        const today = localTodayStr();
+        input.value = pending.draftDate;
+        lastAutoToday = today;
+        manualGameDate = pending.draftDate !== today;
+      }
     }
     return promoted;
   }
@@ -2516,6 +2600,8 @@
     teams = {};
     tieOrder = {};
     editingGameId = null;
+    manualGameDate = false;
+    lastAutoToday = '';
   }
 
   loadRoomState();
@@ -3871,6 +3957,7 @@
         };
       }
       editingGameId = null;
+      manualGameDate = false;
       writeLS(K_GAMES, games);
       const promotedEdit = afterGameSaved();
       tieOrder = {};
@@ -3892,6 +3979,7 @@
       writeLS(K_GAMES, games);
       // 이름이 같은 멤버가 있는 다른 방에도 이 판 점수를 넣어 준다 (판 꼬리표도 같이 넘긴다)
       const sent = propagateScoresToOtherRooms(results, chosenDate, gameGroupId);
+      manualGameDate = false;  // 저장 후에는 다음 판을 오늘 날짜로 시작
       const promoted = afterGameSaved();
       tieOrder = {};
       renderAll();
@@ -4315,10 +4403,32 @@
     }).join('') || `<div style="color:var(--ink-muted);font-size:13px;">선택한 조건에 맞는 기록이 없어요.</div>`;
   }
 
-  function renderAll() {
-    if ($('gameDateInput') && !editingGameId && !$('gameDateInput').value) {
-      $('gameDateInput').value = localTodayStr();
+  // 날짜 입력칸을 오늘 날짜로 최신화한다.
+  // - 지난 판 수정 중(editingGameId)에는 건드리지 않는다.
+  // - 사용자가 직접 고른 날짜(manualGameDate)는 같은 날 포그라운드 복귀 때 유지하고,
+  //   자정이 지나 날이 바뀌었거나 force=true 이면 오늘로 되돌린다.
+  function syncGameDateToToday(force = false, quiet = false) {
+    const input = $('gameDateInput');
+    if (!input || editingGameId) return false;
+    const today = localTodayStr();
+    if (manualGameDate && lastAutoToday && lastAutoToday !== today) manualGameDate = false;
+    if (!force && manualGameDate && input.value) { lastAutoToday = today; return false; }
+    const prev = input.value;
+    if (!force && prev === today) { lastAutoToday = today; return false; }
+    input.value = today;
+    lastAutoToday = today;
+    if (force) manualGameDate = false;
+    if (prev !== today && !quiet) {
+      // 오늘/날짜에 의존하는 화면도 같이 최신화
+      renderNextGameLabel();
+      renderSettlement();
+      renderHistoryPane();
     }
+    return prev !== today;
+  }
+
+  function renderAll() {
+    syncGameDateToToday(false, true);
     renderMembers();
     renderRuleControls();
     renderScores();
@@ -4329,6 +4439,7 @@
   // Event bindings
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
+      syncGameDateToToday();
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       const target = btn.dataset.tab;
@@ -4356,7 +4467,17 @@
     });
   });
 
-  const onGameDateChange = () => renderNextGameLabel();
+  const onGameDateChange = () => {
+    // 사용자가 직접 바꾼 날짜만 같은 날 포그라운드 복귀 때 유지한다
+    const input = $('gameDateInput');
+    if (input && input.value) {
+      manualGameDate = true;
+      lastAutoToday = localTodayStr();
+    } else {
+      manualGameDate = false;
+    }
+    renderNextGameLabel();
+  };
   $('gameDateInput').addEventListener('change', onGameDateChange);
   $('gameDateInput').addEventListener('input', onGameDateChange);
 
@@ -4584,6 +4705,7 @@
   $('btnBottomSave').addEventListener('click', saveCurrentGame);
   $('btnCancelEdit').addEventListener('click', () => {
     editingGameId = null;
+    manualGameDate = false;
     scores = {};
     tieOrder = {};
     renderAll();
@@ -4725,6 +4847,13 @@
   renderRoomBar();
   applyDraftToInputs(curRoomId, { useDate: true });
   renderAll();
+
+  // 탭/미니앱을 다시 열었을 때(다음 날 포함) 경기 날짜를 오늘로 최신화
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') syncGameDateToToday();
+  });
+  window.addEventListener('focus', () => syncGameDateToToday());
+  window.addEventListener('pageshow', () => syncGameDateToToday());
 
   if (SYNC.on) {
     // 공유방 모드: 모임 바는 그대로 쓰고(공유방 만들기 버튼만 숨김) 실시간 배지를 보여 준다
