@@ -770,6 +770,38 @@
     font-weight: 700;
   }
 
+  /* 누적 손익 1~3등 메달 행: 금·은·동 톤의 옅은 배경과 메달 배지 */
+  .pnl-row.top-rank {
+    border: 1px solid var(--line);
+  }
+  .pnl-row.top-1 {
+    background: linear-gradient(135deg, var(--gold-soft) 0%, var(--surface-2) 75%);
+    border-color: rgba(201, 138, 18, 0.5);
+    box-shadow: 0 2px 8px rgba(201, 138, 18, 0.14);
+  }
+  .pnl-row.top-2 {
+    background: linear-gradient(135deg, rgba(143, 156, 178, 0.22) 0%, var(--surface-2) 75%);
+    border-color: rgba(143, 156, 178, 0.5);
+  }
+  .pnl-row.top-3 {
+    background: linear-gradient(135deg, rgba(196, 122, 64, 0.18) 0%, var(--surface-2) 75%);
+    border-color: rgba(196, 122, 64, 0.45);
+  }
+  .medal-badge {
+    display: inline-block;
+    width: 21px;
+    height: 21px;
+    line-height: 21px;
+    margin-right: 6px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: 0 1px 3px rgba(24, 26, 31, 0.16);
+    text-align: center;
+    font-size: 12px;
+    vertical-align: -4px;
+  }
+
   .transfer-row {
     display: flex;
     align-items: center;
@@ -1543,7 +1575,53 @@
     try {
       localStorage.setItem(scopedKey(key), JSON.stringify(val));
     } catch {}
+    // 사람 선택을 바꿀 때마다 '이 선택이 어느 볼링 하루(새벽 5시 기준)의 것인지'를 같이 기록한다
+    if (key === K_ACTIVE) writeActiveDay(curRoomId, currentBowlingDay());
     queuePush(SYNC_KEY_TO_PATH[key]);
+  }
+
+  /* ---------- 볼링 하루(새벽 5시 기준)가 지나면 사람 선택 자동 해제 ----------
+     선택 상태(activeIds)는 방·모임 위주로 저장되므로, 이 기기에서 마지막으로 선택을 만진
+     볼링 하루를 방별로 따로 기록해 둔다. 날짜가 바뀌었을 때만 선택을 비우고
+     명단(members)과 과거 판 기록(games)은 건드리지 않는다. */
+  const K_ACTIVE_DAY = 'bowling_active_day_v1';
+  function activeDayKeyFor(roomId) {
+    if (SYNC.on) return `${K_ACTIVE_DAY}__shared_${SYNC.code}__${roomId}`;
+    if (roomId !== 'default') return `${K_ACTIVE_DAY}__${roomId}`;
+    return K_ACTIVE_DAY;
+  }
+  function readActiveDay(roomId) {
+    try {
+      const v = JSON.parse(localStorage.getItem(activeDayKeyFor(roomId)));
+      return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+    } catch { return ''; }
+  }
+  function writeActiveDay(roomId, day) {
+    try { localStorage.setItem(activeDayKeyFor(roomId), JSON.stringify(day)); } catch {}
+  }
+
+  // 볼링 하루가 바뀌었으면 사람 선택을 비운다. 실제로 비웠으면 true
+  function maybeResetSelectionForNewDay() {
+    if (editingGameId) return false;     // 지난 판 수정 중에는 건드리지 않는다
+    const today = currentBowlingDay();
+    const stored = readActiveDay(curRoomId);
+    if (stored === today) return false;
+    let shouldClear = false;
+    if (stored) {
+      // 이 기기에 기록된 선택 날짜가 지난 볼링 하루면 오늘은 새로 고른다
+      shouldClear = stored < today && activeIds.length > 0;
+    } else {
+      // 업데이트 직후처럼 날짜 기록이 없을 때: 마지막으로 친 판이 오늘보다 이전이면 어제 선택한 것으로 본다
+      const lastGame = games.length ? games[games.length - 1] : null;
+      const lastDay = lastGame ? getGameBowlingDay(lastGame) : '';
+      shouldClear = !!(lastDay && lastDay < today && activeIds.length > 0);
+    }
+    writeActiveDay(curRoomId, today);
+    if (!shouldClear) return false;
+    activeIds = [];
+    writeLS(K_ACTIVE, activeIds);
+    showToast('새 날이 되어 참여자 선택을 해제했어요. 오늘 칠 사람만 골라 주세요.');
+    return true;
   }
 
   /* ---------- 실시간 동기화 본체 ---------- */
@@ -1647,7 +1725,10 @@
     const at = Date.now();
     SYNC.appliedAt[key] = at;
     const updates = {};
-    updates[roomDataPath(roomId, path)] = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
+    const cell = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
+    // 다른 기기의 낡은 날짜 기록이 오늘 선택을 지우지 않도록, 선택 상태를 올릴 때 어느 볼링 하루인지 같이 싣는다
+    if (path === 'activeIds') cell.day = readActiveDay(roomId) || currentBowlingDay();
+    updates[roomDataPath(roomId, path)] = cell;
     updates.updatedAt = at;
     SYNC.ref.update(updates)
       .then(() => { stampSyncTime(); if (SYNC.state !== 'live') setSyncState('live', '🟢 실시간 동기화 중'); })
@@ -1660,7 +1741,9 @@
     const at = Date.now();
     const updates = { updatedAt: at };
     SYNC_PATHS.forEach(p => {
-      updates[roomDataPath(roomId, p)] = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
+      const cell = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
+      if (p === 'activeIds') cell.day = readActiveDay(roomId) || currentBowlingDay();
+      updates[roomDataPath(roomId, p)] = cell;
       SYNC.appliedAt[appliedKey(roomId, p)] = at;
     });
     SYNC.ref.update(updates).catch(() => setSyncState('error', '⚠️ 저장 실패 — 연결을 확인해 주세요'));
@@ -1789,6 +1872,10 @@
         let val;
         try { val = JSON.parse(cell.v); } catch (e) { return; }
         if (!assignRemoteValue(path, val)) return;
+        // 다른 기기가 오늘 선택한 상태면 그 날짜를 그대로 받아 기록한다 (낡은 기기가 남의 선택을 비우지 않게)
+        if (path === 'activeIds' && typeof cell.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cell.day)) {
+          writeActiveDay(roomId, cell.day);
+        }
         SYNC.appliedAt[key] = at;
         applied = true;
       });
@@ -2797,6 +2884,13 @@
     return `${parts[0]}.${String(parts[1]).padStart(2, '0')}.${String(parts[2]).padStart(2, '0')} (${w})`;
   }
 
+  // 짧은 날짜 표시 (예: 12.25) — 여러 날짜의 판이 한 목록에 섞일 때 구분용
+  function formatDateShort(ymd) {
+    const parts = String(ymd || '').split('-');
+    if (parts.length !== 3) return String(ymd || '');
+    return `${parts[1]}.${parts[2]}`;
+  }
+
   function variName(bet) {
     const b = Number(bet) || 0;
     const map = {
@@ -3427,7 +3521,8 @@
     list.innerHTML = '';
     if (editingGameId) {
       const idx = games.findIndex(g => g.id === editingGameId);
-      $('nextGameLabel').textContent = `${idx >= 0 ? idx + 1 : ''}판 수정 중`;
+      const dayNo = idx >= 0 ? dayRoomIdxList(games)[idx] : '';
+      $('nextGameLabel').textContent = `${dayNo}판 수정 중`;
       $('btnSaveGame').textContent = '수정 내용 저장';
       $('btnBottomSave').textContent = '✅ 수정 저장';
       $('btnCancelEdit').classList.remove('hidden');
@@ -3706,6 +3801,24 @@
     return { list, transfers, totalPot, totalDrinks, gameCount: countGameGroups(srcGames), betCount: (srcGames || []).length };
   }
 
+  // 순손익 순위: 손익이 플러스인 사람만 순위를 매기고, 금액이 같으면 같은 등수(1,1,3…)로 본다
+  const RANK_MEDALS = ['🥇', '🥈', '🥉'];
+  function netRanks(list) {
+    let rank = 0, prevNet = null;
+    return (list || []).map((x, i) => {
+      if (prevNet === null || x.net !== prevNet) rank = i + 1;
+      prevNet = x.net;
+      return x.net > 0 ? rank : 0;
+    });
+  }
+  function medalInfoHtml(rank) {
+    if (!(rank >= 1 && rank <= 3)) return '';
+    return `<span class="medal-badge" title="${rank}등" aria-label="${rank}등 메달">${RANK_MEDALS[rank - 1]}</span>`;
+  }
+  function medalRowClass(rank) {
+    return (rank >= 1 && rank <= 3) ? ` top-rank top-${rank}` : '';
+  }
+
   // Greedy min-transfer matching: 송금 횟수를 가장 적게 만드는 조합
   function buildMinTransfers(list) {
     const debtors = list.filter(x => x.net < 0).map(x => ({ name: x.name, amt: -x.net })).sort((a, b) => b.amt - a.amt);
@@ -3728,6 +3841,9 @@
   function renderSettlement() {
     const isToday = settleScope === 'today';
     const srcGames = isToday ? todayAllGames() : games;
+    // 판 번호는 모임 전체 누적 순번이 아니라 그 모임·그 날짜의 순번으로 표시한다
+    const srcDayNo = isToday ? srcGames.map(g => g._dayRoomIdx) : dayRoomIdxList(srcGames);
+    const srcMultiDate = new Set(srcGames.map(g => getGameDate(g))).size > 1;
     const roomTotals = calcTotals(games);
     const { list, transfers } = isToday ? calcTotals(srcGames, 'name') : roomTotals;
     const todayDateLabel = todayGamesDateLabel(srcGames);
@@ -3751,13 +3867,15 @@
         ? `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;line-height:1.6;">오늘(새벽 5시 기준) 기록된 판이 없어요.<br>다른 ${roomWord()}에서 오늘 친 판도 여기에 함께 모여요.</div>`
         : `<div style="color:var(--ink-muted);font-size:13px;padding:8px 0;">아직 기록된 판이 없어요. 왼쪽에서 점수를 입력해 주세요!</div>`;
     } else {
-      cum.innerHTML = list.map(x => {
+      const cumRanks = netRanks(list);
+      cum.innerHTML = list.map((x, i) => {
+        const rank = cumRanks[i];
         const avgLabel = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw} (핸디포함 ${x.avgTotal})` : `에버 ${x.avgRaw}`;
         const drinkTag = x.drinks > 0 ? `<span class="drink-badge">☕️ ${x.drinks}잔</span>` : '';
         return `
-        <div class="pnl-row">
+        <div class="pnl-row${medalRowClass(rank)}">
           <div class="pnl-row-head">
-            <span class="pnl-row-name">${x.name}</span>
+            <span class="pnl-row-name">${medalInfoHtml(rank)}${x.name}</span>
             <span class="pnl-row-amt mono ${x.net > 0 ? 'pos' : x.net < 0 ? 'neg' : 'zero'}">${fmtDelta(x.net)}</span>
           </div>
           <div class="pnl-row-meta">${x.games}판 · ${avgLabel} · 1등 ${x.wins}회${drinkTag}</div>
@@ -3796,8 +3914,10 @@
       const groupCount = {};
       srcKeys.forEach(k => { groupCount[k] = (groupCount[k] || 0) + 1; });
       hist.innerHTML = srcGames.map((g, gi) => {
-        const idx = srcGames.length - 1 - gi; // 화면에는 최근 판부터
-        const gameNo = isToday ? `${g._roomName} ${g._roomIdx}판` : `${idx + 1}판`;
+        const dayNo = srcDayNo[gi];
+        const gameNo = isToday ? `${g._roomName} ${dayNo}판` : `${dayNo}판`;
+        // 여러 날짜의 판이 한 목록에 섞이면(오늘 통합이 자정을 넘겼거나 '이 모임만' 전체 기간) 날짜를 같이 표시
+        const datePrefix = srcMultiDate ? formatDateShort(getGameDate(g)) : '';
         const sameTag = groupCount[srcKeys[gi]] > 1 ? ' · ↺ 같은 판(합산)' : '';
         // 오늘 통합 보기에서는 다른 모임의 판을 여기서 바로 고치지 않고, 그 모임으로 옮겨서 고친다
         const canEdit = !isToday || g._roomId === curRoomId;
@@ -3814,7 +3934,7 @@
             <div class="game-head">
               <div>
                 <span class="game-title">${gameNo}</span>
-                <span class="game-meta">${metaTxt}${sameTag}</span>
+                <span class="game-meta">${datePrefix}${metaTxt}${sameTag}</span>
               </div>
               <div style="display:flex;gap:5px;">
                 ${canEdit
@@ -3956,13 +4076,14 @@
           results
         };
       }
+      const dayNo = idx >= 0 ? dayRoomIdxList(games)[idx] : idx + 1;
       editingGameId = null;
       manualGameDate = false;
       writeLS(K_GAMES, games);
       const promotedEdit = afterGameSaved();
       tieOrder = {};
       renderAll();
-      showToast(`${idx + 1}판 수정 완료!` + (promotedEdit ? ' · 대기 중이던 다음 판 점수를 올렸어요.' : ''));
+      showToast(`${dayNo}판 수정 완료!` + (promotedEdit ? ' · 대기 중이던 다음 판 점수를 올렸어요.' : ''));
     } else {
       games.push({
         id: 'g_' + Date.now(),
@@ -4012,8 +4133,11 @@
       });
     }
     lines.push('', '📌 판별 기록');
+    const dayNoList = dayRoomIdxList(games);
+    const multiDate = new Set(games.map(g => getGameDate(g))).size > 1;
     games.forEach((g, idx) => {
-      lines.push(...kakaoGameBlock(g, `${idx + 1}판`));
+      const label = `${multiDate ? formatDateShort(getGameDate(g)) + ' ' : ''}${dayNoList[idx]}판`;
+      lines.push(...kakaoGameBlock(g, label));
     });
     return lines.join('\n');
   }
@@ -4061,6 +4185,7 @@
       });
     }
     lines.push('', '📌 판별 기록');
+    const multiDate = new Set(srcGames.map(g => getGameDate(g))).size > 1;
     roomOrder.forEach((id, i) => {
       const roomGames = srcGames.filter(g => g._roomId === id)
         .sort((a, b) => a._roomIdx - b._roomIdx);
@@ -4072,7 +4197,8 @@
         : `${roomGroupCount}판${roomGames.length !== roomGroupCount ? ` · 내기 ${roomGames.length}건` : ''}`;
       lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomLabel})`);
       roomGames.forEach(g => {
-        lines.push(...kakaoGameBlock(g, `${g._roomIdx}판`));
+        const label = `${multiDate ? formatDateShort(getGameDate(g)) + ' ' : ''}${g._dayRoomIdx}판`;
+        lines.push(...kakaoGameBlock(g, label));
       });
     });
     return lines.join('\n');
@@ -4177,16 +4303,36 @@
     return [];
   }
 
+  // 모임의 판 목록에 모임명·모임 내 누적 순번(_roomIdx)과
+  // 날짜별 순번(_dayRoomIdx: 같은 모임·같은 날짜 안에서 오래된 순으로 1판, 2판…)을 붙인다.
+  // 정렬에 쓰는 _roomIdx(모임 전체 누적 순번)는 그대로 두고, 화면에 보이는 판 번호만 그날 판수로 센다.
+  function withRoomMeta(gs, roomId, roomName) {
+    const dayCounts = {};
+    return (gs || []).map((g, i) => {
+      const d = getGameDate(g);
+      dayCounts[d] = (dayCounts[d] || 0) + 1;
+      return { ...g, _roomId: roomId, _roomName: roomName, _roomIdx: i + 1, _dayRoomIdx: dayCounts[d] };
+    });
+  }
+
+  // 한 모임의 전체 판(시간순)만 있을 때 각 판의 날짜별 순번만 계산한다
+  function dayRoomIdxList(gs) {
+    const dayCounts = {};
+    return (gs || []).map(g => {
+      const d = getGameDate(g);
+      dayCounts[d] = (dayCounts[d] || 0) + 1;
+      return dayCounts[d];
+    });
+  }
+
   function getScopedGamesForHistory() {
     if (historyScope === 'room') {
       const curRoom = rooms.find(r => r.id === curRoomId);
-      return games.map((g, i) => ({ ...g, _roomId: curRoomId, _roomName: curRoom ? curRoom.name : (SYNC.on ? '기본 모임' : '기본 방'), _roomIdx: i + 1 }));
+      return withRoomMeta(games, curRoomId, curRoom ? curRoom.name : (SYNC.on ? '기본 모임' : '기본 방'));
     }
     const all = [];
     rooms.forEach(rm => {
-      gamesForRoom(rm.id).forEach((g, i) => {
-        all.push({ ...g, _roomId: rm.id, _roomName: rm.name, _roomIdx: i + 1 });
-      });
+      all.push(...withRoomMeta(gamesForRoom(rm.id), rm.id, rm.name));
     });
     return all;
   }
@@ -4196,9 +4342,9 @@
     const bowlingDay = currentBowlingDay();
     const all = [];
     rooms.forEach(rm => {
-      gamesForRoom(rm.id).forEach((g, i) => {
+      withRoomMeta(gamesForRoom(rm.id), rm.id, rm.name).forEach(g => {
         if (getGameBowlingDay(g) !== bowlingDay) return;
-        all.push({ ...g, _roomId: rm.id, _roomName: rm.name, _roomIdx: i + 1 });
+        all.push(g);
       });
     });
     return all;
@@ -4275,15 +4421,17 @@
     if (players.length === 0) {
       plEl.innerHTML = `<div style="color:var(--ink-muted);font-size:13px;padding:6px 0;">아직 기록된 판이 없어요.</div>`;
     } else {
-      plEl.innerHTML = players.map(p => {
+      const plRanks = netRanks(players);
+      plEl.innerHTML = players.map((p, i) => {
+        const rank = plRanks[i];
         const avg = p.games > 0 ? Math.round((p.rawSum / p.games) * 10) / 10 : 0;
         const isSel = selectedPlayerFilter === p.name;
         const cls = p.net > 0 ? 'pos' : p.net < 0 ? 'neg' : 'zero';
         const drinkTag = p.drinks > 0 ? `<span class="drink-badge">☕️ ${p.drinks}잔</span>` : '';
         return `
-          <div class="pnl-row" data-filter-player="${p.name}" style="cursor:pointer;${isSel ? 'background:var(--accent-soft);border-radius:10px;padding:8px 10px;margin:0 -10px;' : ''}">
+          <div class="pnl-row${medalRowClass(rank)}" data-filter-player="${p.name}" style="cursor:pointer;${isSel ? 'background:var(--accent-soft);border-radius:10px;padding:8px 10px;margin:0 -10px;' : ''}">
             <div class="pnl-row-head">
-              <span class="pnl-row-name">${p.name}${isSel ? '<span class="pnl-sel">선택됨</span>' : ''}</span>
+              <span class="pnl-row-name">${medalInfoHtml(rank)}${p.name}${isSel ? '<span class="pnl-sel">선택됨</span>' : ''}</span>
               <span class="pnl-row-amt mono ${cls}">${fmtDelta(p.net)}</span>
             </div>
             <div class="pnl-row-meta">${p.days.size}일 · ${p.games}판 · 에버 ${avg} · 1등 ${p.wins}회${drinkTag}</div>
@@ -4373,7 +4521,7 @@
               <div class="game-card" style="background:var(--surface);">
                 <div class="game-head">
                   <div>
-                    <span class="game-title">${roomTag}${g._roomIdx}판</span>
+                    <span class="game-title">${roomTag}${g._dayRoomIdx}판</span>
                     <span class="game-meta">${metaTxt}${sameTag}</span>
                   </div>
                 </div>
@@ -4429,6 +4577,7 @@
 
   function renderAll() {
     syncGameDateToToday(false, true);
+    maybeResetSelectionForNewDay();
     renderMembers();
     renderRuleControls();
     renderScores();
@@ -4436,10 +4585,16 @@
     renderHistoryPane();
   }
 
+  // 하루 경계(새벽 5시)를 넘길 때: 경기 날짜 최신화 + 사람 선택 자동 해제
+  function onDayTick() {
+    syncGameDateToToday();
+    if (maybeResetSelectionForNewDay()) renderAll();
+  }
+
   // Event bindings
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      syncGameDateToToday();
+      onDayTick();
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       const target = btn.dataset.tab;
@@ -4770,6 +4925,7 @@
         return;
       }
       ROOM_SCOPED.forEach(k => { try { localStorage.removeItem(scopedKeyFor(k, delId)); } catch {} });
+      try { localStorage.removeItem(activeDayKeyFor(delId)); } catch {}
       try { localStorage.removeItem(pendingKeyFor(delId)); } catch {}   // 전달된 점수 초안·대기열도 함께 정리
       rooms = rooms.filter(x => x.id !== delId);
       saveRooms();
@@ -4848,14 +5004,14 @@
   applyDraftToInputs(curRoomId, { useDate: true });
   renderAll();
 
-  // 탭/미니앱을 다시 열었을 때(다음 날 포함) 경기 날짜를 오늘로 최신화
+  // 탭/미니앱을 다시 열었을 때(다음 날 포함) 경기 날짜를 오늘로 최신화하고, 볼링 하루가 바뀌었으면 사람 선택 자동 해제
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') syncGameDateToToday();
+    if (document.visibilityState === 'visible') onDayTick();
   });
-  window.addEventListener('focus', () => syncGameDateToToday());
-  window.addEventListener('pageshow', () => syncGameDateToToday());
-  // 화면을 켜 둔 채 자정을 넘겨도 다음 분에 오늘 날짜로 바뀌게
-  setInterval(() => syncGameDateToToday(), 60000);
+  window.addEventListener('focus', () => onDayTick());
+  window.addEventListener('pageshow', () => onDayTick());
+  // 화면을 켜 둔 채 자정·새벽 5시를 넘겨도 다음 분에 날짜·선택이 바뀌게
+  setInterval(() => onDayTick(), 60000);
 
   if (SYNC.on) {
     // 공유방 모드: 모임 바는 그대로 쓰고(공유방 만들기 버튼만 숨김) 실시간 배지를 보여 준다
