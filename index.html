@@ -4854,6 +4854,8 @@
   });
   window.addEventListener('focus', () => syncGameDateToToday());
   window.addEventListener('pageshow', () => syncGameDateToToday());
+  // 화면을 켜 둔 채 자정을 넘겨도 다음 분에 오늘 날짜로 바뀌게
+  setInterval(() => syncGameDateToToday(), 60000);
 
   if (SYNC.on) {
     // 공유방 모드: 모임 바는 그대로 쓰고(공유방 만들기 버튼만 숨김) 실시간 배지를 보여 준다
