@@ -1576,7 +1576,8 @@
       localStorage.setItem(scopedKey(key), JSON.stringify(val));
     } catch {}
     // 사람 선택을 바꿀 때마다 '이 선택이 어느 볼링 하루(새벽 5시 기준)의 것인지'를 같이 기록한다
-    if (key === K_ACTIVE) writeActiveDay(curRoomId, currentBowlingDay());
+    // 단, 다른 기기에서 받은 값을 그대로 저장하는 중(SYNC.applying)에는 오늘 날짜로 도장 찍지 않는다
+    if (key === K_ACTIVE && !SYNC.applying) writeActiveDay(curRoomId, currentBowlingDay());
     queuePush(SYNC_KEY_TO_PATH[key]);
   }
 
@@ -1598,6 +1599,29 @@
   }
   function writeActiveDay(roomId, day) {
     try { localStorage.setItem(activeDayKeyFor(roomId), JSON.stringify(day)); } catch {}
+  }
+  function isValidYmd(v) {
+    return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  }
+  // 임의 시각(타임스탬프)이 속한 볼링 하루(새벽 5시 기준). 날짜 필드가 없는 원격 선택의 날짜를 추정할 때 쓴다
+  function bowlingDayFromTs(ts) {
+    const t = Number(ts) || 0;
+    if (!t) return '';
+    const dt = new Date(t);
+    if (isNaN(dt.getTime())) return '';
+    const d = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - (dt.getHours() < 5 ? 1 : 0));
+    return localDateStr(d);
+  }
+  // 원격으로 올릴 선택 상태에 실을 볼링 하루. 날짜 기록이 없으면 마지막 판 날짜로 추정하고,
+  // 추정할 수 없을 때만 오늘로 본다 (기록 없는 과거 선택을 오늘 선택으로 위장하지 않는다)
+  function activeDayForPush(roomId) {
+    const stored = readActiveDay(roomId);
+    if (stored) return stored;
+    const today = currentBowlingDay();
+    if (!activeIds.length) return today;
+    const lastGame = games.length ? games[games.length - 1] : null;
+    const lastDay = lastGame ? getGameBowlingDay(lastGame) : '';
+    return (lastDay && lastDay < today) ? lastDay : today;
   }
 
   // 볼링 하루가 바뀌었으면 사람 선택을 비운다. 실제로 비웠으면 true
@@ -1727,7 +1751,7 @@
     const updates = {};
     const cell = { v: JSON.stringify(currentValue(path)), cid: SYNC.cid, at };
     // 다른 기기의 낡은 날짜 기록이 오늘 선택을 지우지 않도록, 선택 상태를 올릴 때 어느 볼링 하루인지 같이 싣는다
-    if (path === 'activeIds') cell.day = readActiveDay(roomId) || currentBowlingDay();
+    if (path === 'activeIds') cell.day = activeDayForPush(roomId);
     updates[roomDataPath(roomId, path)] = cell;
     updates.updatedAt = at;
     SYNC.ref.update(updates)
@@ -1742,7 +1766,7 @@
     const updates = { updatedAt: at };
     SYNC_PATHS.forEach(p => {
       const cell = { v: JSON.stringify(currentValue(p)), cid: SYNC.cid, at };
-      if (p === 'activeIds') cell.day = readActiveDay(roomId) || currentBowlingDay();
+      if (p === 'activeIds') cell.day = activeDayForPush(roomId);
       updates[roomDataPath(roomId, p)] = cell;
       SYNC.appliedAt[appliedKey(roomId, p)] = at;
     });
@@ -1855,6 +1879,7 @@
     if (!dataObj || typeof dataObj !== 'object') return false;
     const force = !!(opts && opts.force);
     let applied = false;
+    let activeIdsApplied = false;
     SYNC.applying = true;
     try {
       SYNC_PATHS.forEach(path => {
@@ -1873,8 +1898,11 @@
         try { val = JSON.parse(cell.v); } catch (e) { return; }
         if (!assignRemoteValue(path, val)) return;
         // 다른 기기가 오늘 선택한 상태면 그 날짜를 그대로 받아 기록한다 (낡은 기기가 남의 선택을 비우지 않게)
-        if (path === 'activeIds' && typeof cell.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cell.day)) {
-          writeActiveDay(roomId, cell.day);
+        // cell.day 가 없는 구버전 기기가 올린 값은 cell.at 시각으로 볼링 하루를 추정해 기록한다
+        if (path === 'activeIds') {
+          const day = isValidYmd(cell.day) ? cell.day : bowlingDayFromTs(at);
+          if (day) writeActiveDay(roomId, day);
+          if (roomId === curRoomId) activeIdsApplied = true;
         }
         SYNC.appliedAt[key] = at;
         applied = true;
@@ -1886,6 +1914,8 @@
     } finally {
       SYNC.applying = false;
     }
+    // 원격에서 받은 선택이 지난 볼링 하루의 것이면 오늘 선택을 비우고, 그 결과를 다른 기기에도 올린다
+    if (activeIdsApplied && maybeResetSelectionForNewDay()) applied = true;
     return applied;
   }
 
