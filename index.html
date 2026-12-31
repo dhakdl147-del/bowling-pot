@@ -4227,11 +4227,12 @@
     const betTxt = games.length !== gc ? ` · 내기 ${games.length}건` : '';
     const lines = [`🎳 볼링 ${variName(rules.bet)} 정산 (총 ${gc}판${betTxt})`, ''];
     lines.push('📊 누적 결과');
-    list.forEach(x => {
+    const netRankList = kakaoNetRanks(list);
+    list.forEach((x, i) => {
       const sign = x.net > 0 ? '+' : '';
       const avgTxt = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw}/핸디 ${x.avgTotal}` : `에버 ${x.avgRaw}`;
       const drinkTxt = x.drinks > 0 ? `, ☕️ ${x.drinks}잔` : '';
-      lines.push(`- ${x.name}: ${sign}${x.net.toLocaleString('ko-KR')}원 (${x.games}판, ${avgTxt}, 1등 ${x.wins}회${drinkTxt})`);
+      lines.push(`${kakaoRankBadge(netRankList[i])} ${x.name}: ${sign}${x.net.toLocaleString('ko-KR')}원 (${x.games}판, ${avgTxt}, 1등 ${x.wins}회${drinkTxt})`);
     });
     if (transfers.length > 0) {
       lines.push('', '💸 송금 안내');
@@ -4243,6 +4244,7 @@
     const dayNoList = dayRoomIdxList(games);
     const multiDate = new Set(games.map(g => getGameDate(g))).size > 1;
     games.forEach((g, idx) => {
+      if (idx > 0) lines.push('');
       const label = `${multiDate ? formatDateShort(getGameDate(g)) + ' ' : ''}${dayNoList[idx]}판`;
       lines.push(...kakaoGameBlock(g, label));
     });
@@ -4274,11 +4276,12 @@
       }).join(' · '));
     }
     lines.push('', '📊 통합 결과');
+    const allNetRankList = kakaoNetRanks(list);
     list.forEach((x, i) => {
       const avgTxt = x.avgTotal !== x.avgRaw ? `에버 ${x.avgRaw}/핸디 ${x.avgTotal}` : `에버 ${x.avgRaw}`;
       const drinkTxt = x.drinks > 0 ? `, ☕️ ${x.drinks}잔` : '';
       const amtTxt = x.net === 0 ? '0원' : fmtDelta(x.net);
-      lines.push(`${i + 1}. ${x.name}: ${amtTxt} (${x.games}판, ${avgTxt}, 1등 ${x.wins}회${drinkTxt})`);
+      lines.push(`${kakaoRankBadge(allNetRankList[i])} ${x.name}: ${amtTxt} (${x.games}판, ${avgTxt}, 1등 ${x.wins}회${drinkTxt})`);
     });
     const plus = list.reduce((s, p) => s + Math.max(p.net, 0), 0);
     const minus = list.reduce((s, p) => s + Math.min(p.net, 0), 0);
@@ -4303,7 +4306,8 @@
         ? `내기 ${roomGames.length}건`
         : `${roomGroupCount}판${roomGames.length !== roomGroupCount ? ` · 내기 ${roomGames.length}건` : ''}`;
       lines.push(`▸ ${(rooms.find(r => r.id === id) || {}).name || roomWord()} (${roomLabel})`);
-      roomGames.forEach(g => {
+      roomGames.forEach((g, gi) => {
+        if (gi > 0) lines.push('');
         const label = `${multiDate ? formatDateShort(getGameDate(g)) + ' ' : ''}${g._dayRoomIdx}판`;
         lines.push(...kakaoGameBlock(g, label));
       });
@@ -4313,14 +4317,29 @@
 
   // ── 카톡 '📌 판별 기록' ─────────────────────────────────────────
   // 모바일 카톡 말풍선 폭에서 글자 벽처럼 뭉치지 않도록
-  //  · 팀바리/팀음료: 팀마다 한 줄, 2팀이면 '승/패', 3팀·동점이면 '1위/2위'
-  //  · 개인전/개인 음료빵: 순서가 곧 순위라 'N위'와 괄호를 빼고 한 줄로
+  //  · 판 헤더는 '[6판]' / '[6판 · 팀바리]' 대괄호 한 줄, 판 사이엔 빈 줄 하나
+  //  · 개인전/개인 음료빵: 1~3위 메달(🥇🥈🥉), 4위부터 '4.' 숫자 등수, 한 줄에 2명씩 ' | '로 묶음
+  //  · 팀바리/팀음료: 팀마다 한 줄, 2팀이면 '🥇승/패', 3팀·동점이면 '🥇1위/🥈2위/🥉3위/4위'
   const KAKAO_MODE_TAG = { team: '팀바리', team_drink: '팀음료', drink: '음료' };
 
-  // 판 하나를 1~3줄 블록으로. label 에는 '3판' 같은 판 번호가 들어간다
+  // 1~3위는 메달, 4위부터는 '4.' 같은 숫자 등수
+  function kakaoRankBadge(rank) {
+    return RANK_MEDALS[rank - 1] || `${rank}.`;
+  }
+
+  // 손익 정렬 목록의 등수: 금액이 같으면 공동 등수(1,1,3…)
+  function kakaoNetRanks(list) {
+    const ranks = [];
+    (list || []).forEach((x, i) => {
+      ranks.push(i > 0 && x.net === list[i - 1].net ? ranks[i - 1] : i + 1);
+    });
+    return ranks;
+  }
+
+  // 판 하나를 2~5줄 블록으로. label 에는 '3판' 같은 판 번호가 들어간다
   function kakaoGameBlock(g, label) {
-    const tag = KAKAO_MODE_TAG[g.playMode] ? ` (${KAKAO_MODE_TAG[g.playMode]})` : '';
-    const out = [`• ${label}${tag}`];
+    const tag = KAKAO_MODE_TAG[g.playMode] ? ` · ${KAKAO_MODE_TAG[g.playMode]}` : '';
+    const out = [`[${label}${tag}]`];
     if (g.playMode === 'team' || g.playMode === 'team_drink') {
       const tmMap = {};
       g.results.forEach(r => {
@@ -4338,23 +4357,28 @@
       ranks.forEach(r => { rankCount[r] = (rankCount[r] || 0) + 1; });
       const useWinLose = tList.length === 2 && tList[0].score !== tList[1].score;
       tList.forEach((t, i) => {
+        const rk = ranks[i];
+        const tied = rankCount[rk] > 1 ? '공동 ' : '';
+        const medal = RANK_MEDALS[rk - 1] || '';
         const mark = useWinLose
-          ? (i === 0 ? '승' : '패')
-          : `${rankCount[ranks[i]] > 1 ? '공동 ' : ''}${ranks[i]}위`;
+          ? (i === 0 ? '🥇승' : '패')
+          : `${medal}${tied}${rk}위`;
         const names = t.members
           .map(r => (g.playMode === 'team_drink' && r.drinks > 0) ? `${r.name}☕${r.drinks}` : r.name)
           .join('·');
-        out.push(`  ${mark} ${t.team}팀 ${t.score} (${names})`);
+        out.push(`${mark} ${t.team}팀 ${t.score} (${names})`);
       });
       return out;
     }
-    // 개인전·개인 음료빵: 위에서부터 순서가 곧 순위
+    // 개인전·개인 음료빵: 위에서부터 순위 순, 한 줄에 2명씩
     const sorted = [...g.results].sort((a, b) => (a.rank - b.rank) || (b.score - a.score));
     const parts = sorted.map(r => {
       const cup = (g.playMode === 'drink' && r.drinks > 0) ? `(☕${r.drinks})` : '';
-      return `${r.name}${cup} ${r.score}`;
+      return `${kakaoRankBadge(r.rank)}${r.name}${cup} ${r.score}`;
     });
-    out[0] += `: ${parts.join(' · ')}`;
+    for (let i = 0; i < parts.length; i += 2) {
+      out.push(parts.slice(i, i + 2).join(' | '));
+    }
     return out;
   }
 
