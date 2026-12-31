@@ -1648,6 +1648,83 @@
     return true;
   }
 
+  /* ---------- 볼링 하루(새벽 5시 기준)가 지나면 다른 방에서 넘어온 점수(초안·대기열)도 자동 정리 ----------
+     며칠 전 다른 모임에서 넘어온 점수가 초안·대기열에 남아 계속 표시되던 문제를 막는다.
+     초안·대기열 항목이 속한 볼링 하루를 알 수 있고 그 날이 오늘보다 이전이면 비운다.
+     날짜를 알 수 없는 항목(방금 직접 입력한 점수 등)은 그대로 둔다. */
+  function pendingDayOfDateAt(dateStr, atTs) {
+    const at = Number(atTs) || 0;
+    if (isValidYmd(dateStr)) {
+      // 판 기록(getGameBowlingDay)과 같은 규칙: 새벽 5시 이전 생성분은 전날 볼링 하루로 본다
+      if (at) {
+        const t = new Date(at);
+        if (!isNaN(t.getTime()) && dateStr === localDateStr(t) && t.getHours() < 5) {
+          return localDateStr(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1));
+        }
+      }
+      return dateStr;
+    }
+    return at ? bowlingDayFromTs(at) : '';
+  }
+  function pendingDraftDay(pd) {
+    if (!pd) return '';
+    if (isValidYmd(pd.draftDate)) return pd.draftDate;
+    const savedAt = Number(pd.savedAt) || 0;
+    if (savedAt) return bowlingDayFromTs(savedAt);
+    let maxAt = 0;
+    (pd.sources || []).forEach(s => { const a = Number(s && s.at) || 0; if (a > maxAt) maxAt = a; });
+    return maxAt ? bowlingDayFromTs(maxAt) : '';
+  }
+
+  // 볼링 하루가 바뀌었으면 지난 날 다른 방에서 넘어온 점수(초안·대기열)를 비운다. 실제로 비웠으면 true
+  function maybeResetPendingForNewDay() {
+    if (editingGameId) return false;     // 지난 판 수정 중에는 건드리지 않는다
+    const today = currentBowlingDay();
+    let changed = false;
+    // 대기열: 각 항목이 오늘보다 이전 볼링 하루의 것이면 뺀다 (오늘 것은 유지)
+    const keptQueue = (pending.queue || []).filter(item => {
+      const day = pendingDayOfDateAt(item && item.date, item && item.at);
+      if (day && day < today) { changed = true; return false; }
+      return true;
+    });
+    if (changed) pending.queue = keptQueue;
+    // 초안: 초안의 볼링 하루가 오늘보다 이전이면 초안 묶음(draft·origin·groupOrigin·sources)을 통째로 비운다
+    const oldAuto = draftAutoIds();
+    Object.keys(pending.draft || {}).forEach(id => oldAuto.add(id));   // 초안에 있던 점수도 함께 되돌린다
+    const hasDraft = Object.keys(pending.draft || {}).length > 0 ||
+      Object.keys(pending.origin || {}).length > 0 ||
+      Object.keys(pending.groupOrigin || {}).length > 0 ||
+      (pending.sources || []).length > 0;
+    let draftCleared = false;
+    if (hasDraft) {
+      const draftDay = pendingDraftDay(pending);
+      if (draftDay && draftDay < today) {
+        pending.draft = {};
+        pending.origin = {};
+        pending.groupOrigin = {};
+        pending.sources = [];
+        pending.draftDate = '';
+        pending.savedAt = Date.now();   // 다른 기기의 초안도 '비워졌다'는 것을 알아채게
+        changed = true;
+        draftCleared = true;
+      }
+    }
+    if (!changed) return false;
+    savePendingForRoom(curRoomId, pending);
+    if (draftCleared) {
+      // 지워진 초안의 점수가 입력칸·선택에 남지 않게, 남은(오늘) 초안만 다시 반영한다
+      applyDraftToInputs(curRoomId);
+      const stillInDraft = new Set(Object.keys(pending.draft || {}));
+      const keepIds = activeIds.filter(id => !(oldAuto.has(id) && !stillInDraft.has(id)));
+      if (keepIds.length !== activeIds.length) {
+        activeIds = keepIds;
+        writeLS(K_ACTIVE, activeIds);
+      }
+    }
+    showToast('새 날이 되어 지난날 넘어온 점수를 정리했어요.');
+    return true;
+  }
+
   /* ---------- 실시간 동기화 본체 ---------- */
   function currentValue(path) {
     if (path === 'members') return members;
@@ -4608,6 +4685,7 @@
   function renderAll() {
     syncGameDateToToday(false, true);
     maybeResetSelectionForNewDay();
+    maybeResetPendingForNewDay();
     renderMembers();
     renderRuleControls();
     renderScores();
@@ -4615,10 +4693,11 @@
     renderHistoryPane();
   }
 
-  // 하루 경계(새벽 5시)를 넘길 때: 경기 날짜 최신화 + 사람 선택 자동 해제
+  // 하루 경계(새벽 5시)를 넘길 때: 경기 날짜 최신화 + 사람 선택·지난날 넘어온 점수 자동 정리
   function onDayTick() {
     syncGameDateToToday();
-    if (maybeResetSelectionForNewDay()) renderAll();
+    if (maybeResetSelectionForNewDay()) { renderAll(); return; }
+    if (maybeResetPendingForNewDay()) renderAll();
   }
 
   // Event bindings
